@@ -1,0 +1,23 @@
+# Godot caches and local export credentials
+/.godot/
+/.import/
+/export_credentials.cfg
+/.mono/
+/android/.gradle/
+
+# Build products and signing material
+/build/
+/dist/
+*.apk
+*.apk.idsig
+*.aab
+*.pck
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+__pycache__/
+
+.DS_Store
+Thumbs.db
