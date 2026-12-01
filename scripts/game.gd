@@ -74,16 +74,22 @@ func preview_sheet(value: float) -> void:
 	sheet_preview=value
 	_set_controls()
 
+func debug_apply(category:String,id:String) -> void:
+	if not playing or not voyage.debug_apply(category,id): return
+	_sync()
+	alerted=str(state.event)+str(state.day)
+	if not str(state.event_text).is_empty(): interface.notify_watch(str(state.event_text))
+
 func _set_controls() -> void:
 	if state.is_empty(): return
 	world.set_controls(sheet_preview if sheet_preview>=0.0 else float(state.trim),manual,bool(state.vane),float(state.course))
 
-func take_action(id: String, quality: float, skill: String, reading := -1.0) -> String:
+func take_action(id: String, quality: float, skill: String, reading := -1.0, deck_checks := {}) -> String:
 	last_day_before_act=int(state.day)
 	sheet_preview=-1
 	if skill=="vane" and reading>=0:
 		voyage.set_helm(state.trim,reading*360,state.vane)
-	var words: String=voyage.act(id,quality)
+	var words: String=voyage.act(id,quality,deck_checks)
 	if skill=="trim" and reading>=0:
 		voyage.set_helm(reading,voyage.s.course,voyage.s.vane)
 		voyage.save_game()
@@ -112,7 +118,7 @@ func _sync() -> void:
 		last_skipper=str(state.skipper)
 	_set_controls()
 	instruments=world.read_instruments()
-	var sheltered: bool=interface!=null and interface.physical_station in ["berth","chart","radio","cabin"]
+	var sheltered: bool=world.view_inside
 	soundscape.set_conditions(float(instruments.get("wind_kn",state.wind_knots)),float(instruments.get("speed_kn",0)),sheltered,state.event in ["wrong_calm","held_level","sky_ring"] or state.ending=="last_calm",float(instruments.get("trim_quality",1))<0.68,bool(state.engine),str(state.weather) in ["Drizzle","Rain squalls","Trade showers","Sun showers","Passing front","Cold front"])
 	if state.event=="radio_pulse" and last_audio_event!="radio_pulse": soundscape.play_cue("pulse")
 	if state.ending=="home_port" and last_ending!="home_port": soundscape.play_cue("harbor")
@@ -126,10 +132,8 @@ func _process(delta: float) -> void:
 			world.process_mode=Node.PROCESS_MODE_DISABLED
 		return
 	if suspended: return
-	if interface.mode=="sail":
+	if interface.mode=="sail" and interface.physical_station=="helm":
 		var key:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
-		interface.deck_motion(delta)
-		if interface.walking: key=0
 		if key!=keyboard_turn:
 			keyboard_turn=key
 			steer(key)

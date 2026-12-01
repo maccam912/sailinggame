@@ -18,6 +18,7 @@ const TIPS := [
 ]
 const WATCH_NAMES := ["Dawn watch","Morning watch","Noon sight","Afternoon watch","Fleet schedule","Evening log","Night watch"]
 const FULL_DAY_SECONDS := 300.0
+const ROUND_PARTS := {"gland":"shaft seal","halyard":"halyard","headstay":"bow shackle"}
 var save_path := "user://slack_water_v1.json"
 var s:Dictionary = {}
 var archive:Dictionary = {}
@@ -56,7 +57,7 @@ func new_game(skipper:String="kit") -> bool:
 		"true_lat":50.15,"true_lon":-5.05,"dr_lat":50.15,"dr_lon":-5.05,"fix_lat":50.15,"fix_lon":-5.05,
 		"track":[{"day":day,"lat":50.15,"lon":-5.05,"kind":"departure"}],"marks":[],"journal":[],"notebook":[],
 		"worked":{},"cooldown":{},"problems":[],"breakdown":"","bodges":[],"sail_factor":1.0,"steering_factor":1.0,
-		"leak_rate":0.0,"battery_factor":1.0,"dismasted":false,"repair_marks":{},"seed":randi_range(100,99999999),
+		"leak_rate":0.0,"battery_factor":1.0,"dismasted":false,"repair_marks":{},"deck_risk":{},"seed":randi_range(100,99999999),
 		"encounter":"","event":"","lights":false,"event_end":0.0,"event_seen":[],"lead_queue":[],"lights_waiting":false,
 		"diverted":false,"prop_lost":false,"vane_lost":false,"retired":false,"ending":"","choice":"",
 		"float_dropped":false,"float_day":0,"float_back":false,"tomas_log":false,"trust":{},"fleet_delay":{},
@@ -78,7 +79,7 @@ func resume_game() -> bool:
 		return false
 	s = data.voyage
 	for key in ["broadcast_fleet","report_history"]: if not s.has(key): s[key]=[]
-	for key in ["plots_today","target_fix","sight_working","morning_working"]: if not s.has(key): s[key]={}
+	for key in ["plots_today","target_fix","sight_working","morning_working","deck_risk"]: if not s.has(key): s[key]={}
 	# JSON has a single numeric type. Restore discrete fields before using calendar modulo or indices.
 	for field in ["day","phase","region_i","spares","seed","last_fix_day","float_day","last_workday"]:
 		s[field]=int(s[field])
@@ -219,19 +220,33 @@ func _deal_encounter() -> void:
 
 func _deal_maintenance() -> void:
 	if (s.skipper=="kit" and int(s.day)==58) or not s.problems.is_empty() or int(s.day)-int(s.last_workday)<3: return
+	if int(s.day)<3: return
+	var part_index:=0
+	for part:String in ROUND_PARTS:
+		var risk:=float(s.deck_risk.get(part,0.))
+		var stress:=1.35 if s.wind_knots>24. and not s.reef else 1.
+		if risk>0. and _random(89+part_index,100)<risk*stress and int(s.day)-int(s.cooldown.get(part,-40))>=16:
+			_add_breakdown(part)
+			return
+		part_index+=1
 	var odds := 10+int(s.wear*0.40)+(9 if s.wind_knots>24 else 0)+(12 if s.get("pace","steady")=="press" else 0)
-	if int(s.day)<3 or _random(81,100)>=odds: return
+	if _random(81,100)>=odds: return
 	var pool := ["seam","halyard","gland","sextant","clock","charge","paddle"]
 	if s.wind_knots>22: pool.append_array(["rudder","tiller"])
 	if s.wind_knots>27 and s.wear>66 and not s.dismasted: pool.append("mast")
 	for i in range(pool.size()):
 		var id:String=pool[(_random(74,pool.size())+i)%pool.size()]
 		if int(s.day)-int(s.cooldown.get(id,-40))<16: continue
-		s.problems.append(id)
-		s.breakdown=id
-		s.last_workday=s.day
-		s.cooldown[id]=s.day
+		_add_breakdown(id)
 		break
+
+func _add_breakdown(id:String) -> void:
+	if s.problems.has(id): return
+	s.problems.append(id)
+	s.breakdown=s.problems.front()
+	s.last_workday=s.day
+	s.cooldown[id]=s.day
+	s.deck_risk.erase(id)
 
 func _lead(id:String) -> void:
 	if not s.lead_queue.has(id): s.lead_queue.append(id)
@@ -263,20 +278,20 @@ func _deal_story() -> void:
 			s.event_hour=18.0
 	if s.event_due!="": s.encounter=""
 
-func _trigger_event() -> void:
-	var id:String=s.event_due
+func _trigger_event(override_id: String="") -> void:
+	var id:String=s.event_due if override_id.is_empty() else override_id
 	if id=="": return
-	s.event_due=""
+	if s.event_due==id: s.event_due=""
 	if id=="fitting":
 		id="prop_taken" if s.motored else "paddle_taken"
-		if id=="prop_taken":
-			s.engine=false
-			s.prop_lost=true
-		else:
-			s.vane=false
-			s.vane_lost=true
-			if not s.problems.has("paddle"): s.problems.push_front("paddle")
-			s.breakdown=s.problems[0]
+	if id=="prop_taken":
+		s.engine=false
+		s.prop_lost=true
+	elif id=="paddle_taken":
+		s.vane=false
+		s.vane_lost=true
+		if not s.problems.has("paddle"): s.problems.push_front("paddle")
+		s.breakdown=s.problems[0]
 	if id=="moved_overnight":
 		s.along+=40.0
 		var p:=_travel(s.true_lat,s.true_lon,s.course,40.0)
@@ -299,6 +314,36 @@ func _trigger_event() -> void:
 	if s.skipper=="ines" and id=="sky_ring":
 		s.ending="last_calm"
 		_lead("ines_end")
+
+func debug_apply(category:String,id:String) -> bool:
+	if s.is_empty() or s.ending!="": return false
+	match category:
+		"weather":
+			if not SeaBook.WEATHER.has(id):return false
+			s.weather=id
+			s.wind_knots=float(SeaBook.WEATHER[id][0])
+			s.pressure_history.append({"day":s.day,"pressure":float(SeaBook.WEATHER[id][1]),"hpa":float(SeaBook.WEATHER[id][1])})
+		"event":
+			if id=="clear":
+				s.event=""
+				s.lights=false
+			elif SeaBook.EVENTS.has(id):
+				_trigger_event(id)
+			else:return false
+		"encounter":
+			if id!="clear" and not SeaBook.ENCOUNTERS.has(id):return false
+			s.encounter="" if id=="clear" else id
+		"breakdown":
+			if not SeaBook.REPAIRS.has(id):return false
+			_add_breakdown(id)
+		"wind":
+			if not id.is_valid_int():return false
+			s.wind_dir=fposmod(float(s.get("heading",s.course))+float(id),360.)
+		_:return false
+	set_helm(s.trim,s.course,s.vane)
+	save_game()
+	changed.emit()
+	return true
 
 func _deal_radio() -> void:
 	s.family=""
@@ -357,7 +402,7 @@ func _polar() -> float:
 	return power*reach*tune*reef_factor*_sail_area()*(0.87+0.13*_steer_gain())
 
 func _sail_area() -> float:
-	var damage:float=0.58 if s.problems.has("mast") else 0.82 if s.problems.has("seam") or s.problems.has("halyard") else 1.0
+	var damage:float=0.58 if s.problems.has("mast") else 0.82 if s.problems.has("seam") or s.problems.has("halyard") or s.problems.has("headstay") else 1.0
 	var pace_factor:=1.07 if s.get("pace","steady")=="press" else 0.88 if s.get("pace","steady")=="easy" else 1.0
 	return float(s.sail_factor)*damage*pace_factor
 
@@ -718,7 +763,7 @@ func panel(station:String) -> Dictionary:
 				actions.append(_a("vane","Set the wind vane","Dial in a course the vane can hold.","vane"))
 			if phase==1: actions.append(_a("balance","Use the balance helper","Have the skipper match the sheet and vane to today's wind."))
 			if s.reef and s.wind_knots<23: actions.append(_a("unreef","Shake out the reef","Raise the full sail again.","reef"))
-			if phase!=1: actions.append(_a("retune","Trim for this heading","Set the sheet to get the best drive.","trim"))
+			if phase!=1 or s.worked.has("trim"): actions.append(_a("retune","Trim for this heading","Set the sheet to get the best drive.","trim"))
 			if phase!=1 and not s.vane: actions.append(_a("engage_vane","Balance the helm","Engage the vane or tie a sheet to the tiller.","vane"))
 			if s.engine: actions.append(_a("engine_off","Stop the engine","Save diesel and let the sails take the load."))
 			elif not s.prop_lost and s.fuel>=1: actions.append(_a("engine_on","Start the engine","Make way in light wind. Uses 2.3 litres an hour."))
@@ -758,7 +803,7 @@ func panel(station:String) -> Dictionary:
 				if s.spares>0: actions.append(_a("spare",repair[2],"Use one kit from the spares locker.","repair"))
 				actions.append(_a("bodge",repair[3],"Use what is already aboard. The change stays with the boat.","repair"))
 			if phase==3:
-				actions.append(_a("rounds","Walk the deck","Inspect lines, pump the bilge, and note anything afloat."))
+				actions.append(_a("rounds","Make the deck rounds","Pump the bilge, check the halyard and secure the bow shackle."))
 			if (_rain() or s.stores<45) and not s.worked.has("provision"): actions.append(_a("provision", "Catch rainwater" if _rain() else "Set a fishing line","Top up provisions for the coming days."))
 			if s.encounter=="float" and not s.float_dropped: actions.append(_a("float","Mark and release the float","Scratch your sail number in the paint, then drop it astern."))
 			if s.encounter!="": body+="\n"+SeaBook.ENCOUNTERS[s.encounter][1]
@@ -847,7 +892,7 @@ func _available(id:String) -> bool:
 			if a.id==id: return true
 	return false
 
-func act(id:String, quality:float=1.0) -> String:
+func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 	if s.is_empty() or not _available(id): return ""
 	var q := clampf(quality,0.0,1.0)
 	if id in ["spare","bodge","reef","unreef"] and s.warmth<24.0:
@@ -945,8 +990,21 @@ func act(id:String, quality:float=1.0) -> String:
 			_complete(3)
 		"rounds":
 			s.worked.rounds=true
-			s.wear=maxf(0.0,s.wear-2.3)
-			msg="Bilge pumped and working lines checked."
+			var missed:=PackedStringArray()
+			var total:=0.
+			for part:String in ROUND_PARTS:
+				var score:=clampf(float(deck_checks.get(part,q)),0.,1.)
+				total+=score
+				var risk:=clampf(float(s.deck_risk.get(part,0.))+(0.72-score)*30.,0.,58.)
+				s.deck_risk[part]=risk
+				if score<.72:missed.append(ROUND_PARTS[part])
+			s.wear=maxf(0.0,s.wear-2.3*total/ROUND_PARTS.size())
+			if missed.is_empty():
+				msg="Bilge pumped and working lines checked."
+			elif missed.size()==1:
+				msg="Give the %s another look on the next watch."%missed[0]
+			else:
+				msg="Give these fittings another look on the next watch.\n"+", ".join(missed).capitalize()+"."
 			if s.problems.size()>0: msg+=" The %s still needs attention."%str(SeaBook.REPAIRS[s.problems[0]][0]).to_lower()
 			if s.encounter!="": msg+=" "+SeaBook.ENCOUNTERS[s.encounter][1]
 			_complete(3)

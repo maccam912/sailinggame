@@ -6,6 +6,8 @@ const TillerScale = preload("res://scripts/ui/tiller_scale.gd")
 const Compass = preload("res://scripts/ui/compass_strip.gd")
 const Instrument = preload("res://scripts/ui/work_instrument.gd")
 const Chart = preload("res://scripts/ui/passage_chart.gd")
+const DeckRound = preload("res://scripts/ui/deck_round.gd")
+const SeaBook = preload("res://scripts/voyage/almanac.gd")
 const STATIONS := {"helm":"Cockpit", "deck":"On deck", "chart":"Chart table", "radio":"HF radio", "log":"Logbook", "bunk":"Off watch", "story":"Outstanding leads", "notebook":"Notebook", "fleet":"Fleet list"}
 const CAMERA := {"deck":"deck","helm":"helm","chart":"chart","radio":"radio","log":"chart","bunk":"berth","story":"deck","notebook":"cabin","fleet":"radio"}
 
@@ -29,6 +31,7 @@ var report := ""
 var tool_ui
 var tool_button: Button
 var tool_reading: Label
+var sailing_reading: Label
 var action_id := ""
 var action_skill := ""
 var look_drag := false
@@ -38,11 +41,10 @@ var scroll: ScrollContainer
 var guided := true
 var muted := false
 var radio_voice := true
-var walking_pad: Control
-var walk_toggle: Button
-var walk_buttons := {}
-var walking := false
+var sheet_key: Button
 var round_step := 0
+var round_scores := {}
+var deck_check
 var marks_done := {}
 var chart_scale_button: Button
 var chart
@@ -200,22 +202,14 @@ func _build_hud() -> void:
 	S.place(readout,28,-99,208,74,0,1)
 
 	var keys:=S.row(hud,3)
+	keys.alignment=BoxContainer.ALIGNMENT_END
 	S.place(keys,-263,-86,233,58,1,1)
-	walk_toggle=_deck_key(keys,"walk","walk","Walk the deck · W",set_walking_from_button)
+	sheet_key=_deck_key(keys,"sheet","sail","Mainsheet · adjust sail trim",quick_trim)
 	_deck_key(keys,"papers","papers","Chart and log · L",lap_papers)
 	_deck_key(keys,"stations","stations","Boat stations · Tab",stations)
 	cue_card=_deck_key(keys,"watch","watch","Next job · Q",watch_card)
 	for key in keys.get_children():
 		key.custom_minimum_size=Vector2(55,56)
-	walking_pad=S.row(hud,3)
-	S.place(walking_pad,-112,-75,224,50,.5,1)
-	walk_buttons.clear()
-	for step_dir in [["Port","left",Vector2.LEFT],["Aft","aft",Vector2.DOWN],["Forward","forward",Vector2.UP],["Starboard","right",Vector2.RIGHT]]:
-		var key:=_deck_key(walking_pad,"move_"+step_dir[1],step_dir[1],step_dir[0],func(): pass)
-		key.custom_minimum_size=Vector2(53,50)
-		walk_buttons[step_dir[2]]=key
-	walking=false
-	walking_pad.hide()
 	var rudder_box:=Control.new()
 	rudder_box.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	hud.add_child(rudder_box)
@@ -267,30 +261,12 @@ func show_instruments() -> void:
 		key.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		S.label(line,row[2],22,S.IVORY,S.BODY)
 
-func set_walking_from_button() -> void:
-	set_walking(not walking)
-
-func set_walking(on_deck: bool) -> void:
-	walking=on_deck
-	physical_station="deck" if walking else "helm"
-	game.world.set_station(physical_station)
-	walk_toggle.set_symbol("helm" if walking else "walk")
-	walk_toggle.help_text("Take the helm" if walking else "Walk the deck · W")
-	walk_toggle.accessibility_name=walk_toggle.description
-	walking_pad.visible=walking
-	tiller.get_parent().visible=not walking
-
-func deck_motion(delta: float) -> void:
-	if mode!="sail": return
-	var forward := float(Input.is_physical_key_pressed(KEY_W))-float(Input.is_physical_key_pressed(KEY_S))
-	if forward!=0.0 and not walking: set_walking(true)
-	if not walking: return
-	var side := float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A))
-	var movement:=Vector2(side,forward)
-	for side_vector:Vector2 in walk_buttons:
-		if walk_buttons[side_vector].button_pressed:
-			movement+=Vector2(side_vector.x,-side_vector.y)
-	game.world.walk_by(movement.limit_length(1.0)*1.6*delta)
+func quick_trim() -> void:
+	for action in game.voyage.panel("helm").actions:
+		if action.get("skill")=="trim":
+			station="helm"
+			select_action(action)
+			return
 
 func _deck_legend(parent:Control) -> void:
 	var keys:=S.row(parent,12)
@@ -327,6 +303,8 @@ func _clear_page() -> void:
 	content = null
 	scroll = null
 	tool_ui = null
+	sailing_reading = null
+	deck_check = null
 	chart = null
 	action_id = ""
 	if game and game.playing:
@@ -437,6 +415,12 @@ func update_hud() -> void:
 	compass.wind=float(obs.get("wind_kn",st.wind_knots))
 	compass.vane=bool(st.vane)
 	compass.queue_redraw()
+	tiller.get_parent().visible=physical_station=="helm"
+	sheet_key.visible=physical_station=="helm"
+	if is_instance_valid(sailing_reading):
+		sailing_reading.text="%.1f kn    /    %03d°"%[obs.get("speed_kn",0.),posmod(roundi(obs.get("compass",st.course)),360)]
+		tool_ui.target=clampf(float(obs.get("ideal_sheet",tool_ui.target)),.08,.94)
+		_update_work_reading()
 	cue_card.due=guided
 	cue_card.unread=notice_unread
 	cue_card.pictogram.self_modulate=S.AMBER if guided or notice_unread else S.IVORY
@@ -486,9 +470,17 @@ func stations() -> void:
 			var key:=_key(row,STATIONS[id],open_station.bind(id),"station_"+id,id,guided and id==next)
 			key.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 			key.custom_minimum_size.y=61
+	var fittings:=S.row(content,9)
+	for id:String in ["mast","bow"]:
+		var key:=_key(fittings,id.capitalize(),look_station.bind(id),"station_"+id,"deck")
+		key.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	S.rule(content,Color("#465f69"))
 	for id:String in ["story","notebook","fleet"]:
 		_key(content,STATIONS[id],open_station.bind(id),"station_"+id,id)
+
+func look_station(id:String) -> void:
+	physical_station=id
+	close_page()
 
 func _station_reading(id:String, data:Dictionary, paper:bool) -> void:
 	var st:Dictionary=game.state
@@ -527,7 +519,6 @@ func open_station(id:String,keep_scroll:=0) -> void:
 	station=id
 	var data:Dictionary=game.voyage.panel(id)
 	var paper:=id in ["chart","log","bunk","fleet","story","notebook"]
-	if walking: set_walking(false)
 	physical_station=CAMERA.get(id,"helm")
 	game.world.set_station(physical_station)
 	_shell(str(data.get("title",STATIONS.get(id,"Watch"))),"%s   /   DAY %02d"%[str(game.state.boat).to_upper(),game.state.day],paper)
@@ -561,6 +552,7 @@ func select_action(a: Dictionary) -> void:
 	report=""
 	if id=="rounds":
 		round_step=0
+		round_scores.clear()
 		deck_round()
 	elif skill in ["trim","sight","radio","timer","reef","repair","vane"]:
 		_work(a)
@@ -586,6 +578,8 @@ func _work(a:Dictionary) -> void:
 	content.add_child(tool_ui)
 	tool_ui.setup(action_skill,action_id,game.state,game.instruments)
 	S.label(content,tool_ui.instruction(),18,S.IVORY,S.BODY,true)
+	if action_skill=="trim":
+		sailing_reading=S.label(content,"",22,S.CYAN,S.OSD)
 	var knobs:=S.row(content,6)
 	if action_skill in ["reef","repair"]:
 		_key(knobs,"Haul line" if action_skill=="reef" else "Next point",tool_ui.nudge.bind(1.0),"nudge_up","deck")
@@ -602,15 +596,19 @@ func _work(a:Dictionary) -> void:
 	tool_ui.adjusted.connect(_instrument_changed)
 	tool_ui.worked.connect(func(): game.soundscape.play_cue("winch" if action_skill=="reef" else "repair"))
 	_instrument_changed(tool_ui.value)
+	if action_skill=="trim": update_hud()
 
 func _instrument_changed(_v:float) -> void:
 	if not is_instance_valid(tool_ui): return
+	_update_work_reading()
+	if action_skill=="trim": game.preview_sheet(tool_ui.value)
+
+func _update_work_reading() -> void:
 	tool_button.disabled=not tool_ui.can_finish()
 	if action_skill in ["trim","vane","radio","sight"]:
 		tool_reading.text="ON MARK" if tool_ui.quality()>0.92 else ("WORKABLE" if tool_ui.can_finish() else "ADJUST")
 	else:
 		tool_reading.text="READY" if tool_ui.can_finish() else ""
-	if action_skill=="trim": game.preview_sheet(tool_ui.value)
 
 func _confirm_work() -> void:
 	if not tool_ui.can_finish(): return
@@ -624,7 +622,7 @@ func finish_action(id: String, quality: float, skill: String) -> void:
 	var previous_event: String=game.state.event
 	game.voyage.set_busy(false)
 	var reading: float=tool_ui.value if is_instance_valid(tool_ui) else -1.0
-	var result: String=game.take_action(id,quality,skill,reading)
+	var result: String=game.take_action(id,quality,skill,reading,round_scores if id=="rounds" else {})
 	report=result
 	if game.is_ending():
 		show_ending()
@@ -652,22 +650,26 @@ func finish_action(id: String, quality: float, skill: String) -> void:
 		if id=="phone": game.soundscape.say_radio(str(game.state.family))
 
 func deck_round() -> void:
-	var parts:Array=[
-		["Cockpit drains","helm","Clear any loose line from both drains under the seats.","Clear the scuppers"],
-		["Mast and halyard","mast","Feel for fraying on the line that hoists the sail.","Feel along the halyard"],
-		["Bow fittings","deck","Check the headsail pins. Look over the bow before going aft.","Check the shackle"]]
-	var st:Dictionary=game.state
-	if st.wind_knots>=23: parts[1][2]="Let the bow lift. Check the reef is holding before reaching for the halyard."
-	if not str(st.encounter_text).is_empty(): parts[2][2]=st.encounter_text
-	var part:Array=parts[round_step]
-	game.world.set_station(part[1])
-	_shell(part[0],"DECK ROUNDS   /   %d OF 3"%(round_step+1),false)
-	S.meter(content,"level",(round_step+1)/3.0,S.CYAN)
-	S.label(content,part[2],20,S.IVORY,S.BODY,true)
-	_key(content,part[3],func():
-		round_step+=1
-		if round_step==3: finish_action("rounds",1.0,"")
-		else: deck_round(),"round_%d"%round_step,"deck",true)
+	var check:Array=DeckRound.CHECKS[round_step]
+	game.world.set_station(check[2])
+	_shell(check[1],"DECK ROUNDS   /   %d OF %d"%[round_step+1,DeckRound.CHECKS.size()],false)
+	deck_check=DeckRound.new()
+	content.add_child(deck_check)
+	deck_check.setup(round_step)
+	deck_check.adjusted.connect(_pose_deck_check)
+	_pose_deck_check()
+	_key(content,"Record rounds" if round_step==2 else "Next fitting",_finish_deck_check,"round_next","deck",true)
+
+func _pose_deck_check() -> void:
+	game.world.pose_deck_work(round_step,deck_check.travel,deck_check.keeper)
+
+func _finish_deck_check() -> void:
+	round_scores[DeckRound.CHECKS[round_step][0]]=deck_check.quality()
+	round_step+=1
+	if round_step>=DeckRound.CHECKS.size():
+		finish_action("rounds",1.0,"")
+	else:
+		deck_round()
 
 func plot_fleet() -> void:
 	_shell("Fleet fixes","HF   /   MOIRA PENROSE",true)
@@ -768,7 +770,7 @@ func show_chart() -> void:
 
 func handbook(from_title:=false,chapter:=0) -> void:
 	var leaves:=[
-		["Boat controls","helm","Drag the view to look around. Use the tiller to turn. Walk deck lets you move between fittings. Hold an icon to see its name.","Tiller    A / D     •     Walk    W A S D"],
+		["Boat controls","helm","Drag the view to look around. Choose a station to move there. On deck, the rounds take you from the cockpit to the mast and bow. Hold an icon to see its name.","Tiller    A / D     •     Stations    Tab"],
 		["Sails and wind","sail","The sheet is the rope that turns the sail. Crank the winch until the two ribbons stream together. Turn across the wind if the sail flaps head-on.","Reef    Make the sail smaller in strong wind."],
 		["Self-steering","compass","A wind vane steers while you work. Trim the sail, set the vane dial, then stand watch to pass quiet hours.","Balance helper    Sets a steady sail and course."],
 		["Sights and charts","chart","The compass gives direction. The speed log counts miles. Touch the reflected Sun to the horizon with the sextant. Cross a morning line with a noon sight for a better fix.","Dead reckoning    Position estimated from course and distance."],
@@ -822,12 +824,48 @@ func pause_menu() -> void:
 	for data in [["Chart",show_chart,"chart"],["Log",records.bind("journal"),"log"],["Handbook",handbook,"book"]]:
 		var key:=_key(sheets,data[0],data[1],data[2],data[2],false,true)
 		key.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_key(content,"Debug voyage",debug_menu,"debug","weather",false,true)
 	S.rule(content,Color("#b1ac98"))
 	for item in [["Guidance",guided,toggle_guidance,"guidance","watch"],["Sound",not muted,toggle_sound,"sound","sound"],["Fleet voices",radio_voice,toggle_voice,"voice","radio"]]:
 		var text:="%s   /   %s"%[item[0],"On" if item[1] else "Off"]
 		_key(content,text,item[2],item[3],item[4],false,true)
 	_key(content,"Save & quit",exit_to_title,"save_quit","back",false,true)
 	_deck_legend(content)
+
+func debug_menu(category:String="") -> void:
+	station="debug"
+	var categories:={"weather":"Weather","wind":"Wind direction","event":"Story events","encounter":"Sightings","breakdown":"Gear failures"}
+	_shell(str(categories.get(category,"Debug voyage")),"VOYAGE TOOLS",false)
+	if category.is_empty():
+		S.label(content,"Changes apply to the current voyage.",18,S.IVORY,S.BODY,true)
+		for id:String in categories:
+			_key(content,categories[id],debug_menu.bind(id),"debug_"+id,"",false)
+		return
+	_key(content,"All debug tools",debug_menu,"debug_back","back")
+	var choices:Dictionary
+	match category:
+		"weather":
+			choices={}
+			for name:String in SeaBook.WEATHER: choices[name]=name
+		"wind":
+			choices={"-65":"Port bow","65":"Starboard bow","-90":"Port beam","90":"Starboard beam","180":"Astern","0":"Dead ahead"}
+		"event":
+			choices={"clear":"Clear current event"}
+			for id:String in SeaBook.EVENTS: choices[id]=SeaBook.EVENTS[id][0]
+		"encounter":
+			choices={"clear":"Clear current sighting"}
+			for id:String in SeaBook.ENCOUNTERS: choices[id]=SeaBook.ENCOUNTERS[id][0]
+		"breakdown":
+			choices={}
+			for id:String in SeaBook.REPAIRS: choices[id]=SeaBook.REPAIRS[id][0]
+	for id:String in choices:
+		var key:=_key(content,choices[id],_debug_apply.bind(category,id),"debug_option_"+id)
+		key.custom_minimum_size.y=44
+
+func _debug_apply(category:String,id:String) -> void:
+	game.debug_apply(category,id)
+	if game.is_ending():show_ending()
+	else:close_page()
 
 func toggle_guidance() -> void:
 	guided=not guided
@@ -926,6 +964,10 @@ func _unhandled_input(e: InputEvent) -> void:
 			if mode=="ending": return
 			if is_instance_valid(page): close_page()
 			elif game.playing: pause_menu()
+			get_viewport().set_input_as_handled()
+			return
+		if e.keycode==KEY_F10 and game.playing and mode!="ending":
+			debug_menu()
 			get_viewport().set_input_as_handled()
 			return
 		if mode!="sail" or not game.playing: return

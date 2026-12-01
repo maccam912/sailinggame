@@ -6,6 +6,40 @@ uniform vec3 topside_reflectance : source_color = vec3(.84,.82,.73);
 uniform vec3 boot_reflectance : source_color = vec3(.15,.25,.27);
 uniform float boot_waterline = .21;
 
+// The ten sections follow Sailing.HULL_STATIONS and the Blender deck moulding.
+uniform vec3 deck_sections[10]; // local z, half-beam, deck height
+
+vec2 deck_section(float station) {
+	station = clamp(station, deck_sections[9].x, deck_sections[0].x);
+	for (int i = 1; i < 10; i++) {
+		vec3 aft = deck_sections[i - 1];
+		vec3 fore = deck_sections[i];
+		if (station >= fore.x) return mix(aft.yz, fore.yz, (aft.x - station) / (aft.x - fore.x));
+	}
+	return deck_sections[9].yz;
+}
+
+float clear_deck(vec2 xz, float height) {
+	if (dot(xz, xz) > 6.0 * 6.0) return height;
+	vec3 origin = (water_to_hull * vec4(xz.x, 0., xz.y, 1.)).xyz;
+	vec3 vertical = water_to_hull[1].xyz;
+	float scale = 1. / max(.50, vertical.y);
+	vec3 crest = origin + vertical * height;
+	if (crest.y < .52) return height;
+	// Find where the crest's vertical passes through the sloping deck. Dip the
+	// surface under it and blend back to the free wave just outside the rail.
+	vec3 at_deck = origin + vertical * ((.85 - origin.y) * scale);
+	vec2 section = deck_section(at_deck.z / hull_scale.y);
+	at_deck = origin + vertical * ((section.y - origin.y) * scale);
+	section = deck_section(at_deck.z / hull_scale.y);
+	float ends = max(at_deck.z - deck_sections[0].x * hull_scale.y, deck_sections[9].x * hull_scale.y - at_deck.z);
+	float margin = max(abs(at_deck.x) - section.x * hull_scale.x, ends);
+	float clearance = (section.y - .19 - origin.y) * scale;
+	float excess = max(0., height - clearance);
+	float outer = mix(.69, 1.11, smoothstep(.45, 1.55, excess));
+	return height - excess * (1. - smoothstep(.07, outer, margin));
+}
+
 vec4 hull_reflection(vec3 surface, vec3 reflected, vec3 sunward, float night_mix) {
 	vec3 origin = (water_to_hull * vec4(surface, 1.0)).xyz;
 	vec3 direction = mat3(water_to_hull) * reflected;

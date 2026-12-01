@@ -65,6 +65,7 @@ const EVENTS := {
 const REPAIRS := {
 	"seam":["Mainsail seam","A pale line of daylight shows through the stitching.","Sew a patch","Reef above the tear","Double-stitched sail panel","Permanent short reef","drive",0.97,0.89],
 	"halyard":["Chafed halyard","The line that lifts the sail has gone furry at the masthead.","Fit spare line","Splice the ends","New halyard around rough sheave","Short spliced halyard","drive",0.99,0.94],
+	"headstay":["Loose bow shackle","The pin has worked loose. The jib shakes each time the bow falls away.","Fit a spare shackle","Seize the pin with wire","New bow shackle","Wire-seized bow shackle","drive",0.99,0.93],
 	"paddle":["Steering paddle","A split opens in the vane paddle when you lean on it.","Fit spare paddle","Cut a locker-lid vane","Spare wind-vane paddle","Locker-lid wind vane","steer",0.98,0.86],
 	"tiller":["Cracked tiller","A dark crack runs down the tiller handle.","Fit emergency tiller","Lash a splint","Short emergency tiller","Splinted tiller","steer",0.97,0.89],
 	"mast":["Lost upper mast","The crosstrees came down in the night. The boom and spinnaker pole are sound.","Rig the spare pole","Raise the boom as a mast","Pole jury rig","Boom jury rig","drive",0.82,0.73],

@@ -43,6 +43,7 @@ func _run() -> void:
 	check(v.status().can_fast_forward,"Balanced watch cannot advance")
 	var old_status:Dictionary=v.status()
 	check(v.resume_game() and v.s.phase==old_status.phase and is_equal_approx(v.s.nm,old_status.nm) and v.status().region==old_status.region and v.s.notebook==old_status.notebook,"Resume altered the saved watch")
+	check_deck_risk()
 	# Complete the honest race passage through each station, skip one late night, then turn back.
 	while int(v.s.day)<76:
 		if not _day(): break
@@ -96,6 +97,23 @@ func _run() -> void:
 	v.free()
 	if failures.is_empty(): print("Two passages, both home-port choices, daily watch decisions and save recovery passed (",actions_taken," actions).")
 	quit(0 if failures.is_empty() else 1)
+
+func check_deck_risk() -> void:
+	v.s.erase("deck_risk")
+	check(v.save_game() and v.resume_game() and v.s.deck_risk.is_empty(),"A save from before deck rounds still opens with sound fittings")
+	var original:Dictionary=v.s.duplicate(true)
+	v.s.day=3
+	v.s.wind_knots=13.0
+	v.s.wear=0.0
+	for candidate in range(120):
+		v.s.seed=candidate
+		if v._random(81,100)>=10 and v._random(90,100)<35:break
+	v._deal_maintenance()
+	check(v.s.problems.is_empty(),"An ordinary watch with sound gear stays clear")
+	v.s.deck_risk.halyard=35.
+	v._deal_maintenance()
+	check(v.s.problems==["halyard"] and v.s.breakdown=="halyard","Neglected halyard can fail on the same watch before a routine breakdown")
+	v.s=original
 
 func _day() -> bool:
 	var day:int=v.s.day

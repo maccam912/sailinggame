@@ -18,7 +18,15 @@ const INSIDE := ["chart","radio","cabin","berth","log","stores","barograph","tim
 const STATIONS := {
 	"helm":[Vector3(.20,2.21,3.43),Vector3(-.31,1.69,-6.8)],
 	"deck":[Vector3(-1.08,2.16,.88),Vector3(-.16,1.49,-6.5)],
-	"mast":[Vector3(.85,2.26,-.03),Vector3(-.32,2.82,-2.0)],
+	"mast":[Vector3(-1.17,2.08,-.57),Vector3(-.21,1.57,-.80)],
+	"drains":[Vector3(-.18,1.75,3.24),Vector3(-.54,.83,2.45)],
+	"bow":[Vector3(-.55,2.43,-3.65),Vector3(-.02,1.36,-4.68)],
+	"aft_step":[Vector3(-.66,2.05,3.36),Vector3(-1.09,1.72,.60)],
+	"duck":[Vector3(-1.24,1.86,2.35),Vector3(-1.14,1.53,-.66)],
+	"under_boom":[Vector3(-1.29,1.75,1.70),Vector3(-1.14,1.53,-.66)],
+	"fore_step":[Vector3(-1.08,2.13,-1.82),Vector3(-.57,1.66,-4.20)],
+	"companionway":[Vector3(.01,1.49,1.92),Vector3(.01,1.08,1.07)],
+	"ladder":[Vector3(.12,1.66,1.77),Vector3(.06,.72,.43)],
 	"exterior":[Vector3(12.7,6.1,14.65),Vector3(0,3.56,-.37)],
 	"title":[Vector3(10.7,4.55,-11.3),Vector3(-.25,3.22,-.25)],
 	"home":[Vector3(.53,2.30,3.61),Vector3(-1.16,1.70,-5.4)],
@@ -29,6 +37,9 @@ const STATIONS := {
 	"berth":[Vector3(.56,1.40,.83),Vector3(-1.02,.68,-.14)],
 	"golondrina":[Vector3(.71,2.21,2.41),Vector3(-.31,1.09,-1.7)]
 }
+const DECK_ROUTE:=["aft_step","duck","under_boom","deck","mast","fore_step","bow"]
+const STATION_ROUTE:={"helm":0,"home":0,"drains":0,"deck":3,"mast":4,"sight":3,"bow":6}
+const REMOTE_VIEWS:=["title","exterior","golondrina"]
 
 var sim := Sailing.new()
 var camera:=Camera3D.new()
@@ -59,6 +70,12 @@ var conditions:Dictionary={}
 var weather_name:=""
 var look_offset:=Vector2.ZERO
 var camera_snap:=true
+var view_inside:=false
+var view_pose:=Transform3D.IDENTITY
+var camera_path:Array[Dictionary]=[]
+var camera_from:Dictionary
+var camera_time:=0.
+var camera_fade:ColorRect
 var climate_clock:=1.0
 var sky_night:=0.0
 var coastal:=true
@@ -66,13 +83,19 @@ var home:=false
 var coast_origin:=Vector2.ZERO
 var bow_wash:=BowWash.new()
 var wake_timer:=0.0
-var wake_history:=PackedVector2Array()
+var wake_history:=PackedVector4Array()
+var wake_points:=PackedVector4Array()
 var momentary_lights:=false
 var damage:=0.0
 var activity:=Activity.new()
 var rain:CPUParticles3D
 var mounted:=false
 var lines:Array[MeshInstance3D]=[]
+var boom_block:Node3D
+var pump_handle:Node3D
+var halyard_check:MeshInstance3D
+var shackle_pin:Node3D
+var shackle_keeper:Node3D
 var sail_cover:MeshInstance3D
 var quay:=Node3D.new()
 var marker:Node3D
@@ -84,9 +107,6 @@ var last_shape:=""
 var inside_light:=OmniLight3D.new()
 var table_light:=OmniLight3D.new()
 var stamp_day:=-1
-var walking:=false
-var walk_position:=Vector3.ZERO
-var walk_side:=1.
 var reaction:=""
 var reaction_time:=0.
 var reaction_turn:=0.
@@ -145,6 +165,12 @@ func _ready()->void:
 	else:
 		finish.shader=preload("res://shaders/sea/tape.gdshader")
 	tape.material=finish
+	camera_fade=ColorRect.new()
+	camera_fade.color=Color("#080d13")
+	camera_fade.modulate.a=0.
+	camera_fade.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	screen.add_child(camera_fade)
+	camera_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mounted=true
 	set_conditions(conditions)
 	_place_coast()
@@ -189,6 +215,11 @@ func _build_sea()->void:
 	sea_mat.set_shader_parameter("wave_sharpness",Sailing.WAVE_SHARPNESS)
 	sea_mat.set_shader_parameter("wave_phase",Sailing.WAVE_PHASE)
 	sea_mat.set_shader_parameter("ripple_map",preload("res://assets/textures/ripple_facets.webp"))
+	var sections:=PackedVector3Array()
+	for section:Vector4 in Sailing.HULL_STATIONS:
+		sections.append(Vector3(section.x,section.y,section.z))
+	sea_mat.set_shader_parameter("deck_sections",sections)
+	wake_points.resize(30)
 	sea.material_override=sea_mat
 	sea.extra_cull_margin=15
 	sea.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -206,6 +237,7 @@ func _build_boat()->void:
 	sea_mat.set_shader_parameter("boot_waterline",sim.load_waterline)
 	hull.add_child(body)
 	deck_finishes=Deck.fit_surfaces(body)
+	_build_deck_fittings()
 	deck_wet=false
 	instruments=Deck.deck_instruments(body)
 	var plate:=Deck.sign_on(body,Vector3(-.025,1.05,1.608),Vector2(.44,.33))
@@ -219,17 +251,20 @@ func _build_boat()->void:
 	main_rig.position=Vector3(0,2.31,-.73)
 	var spars:=Deck.material(Color("#afbab7"),.90,.36)
 	Deck.rod(main_rig,Vector3(0,0,0),Vector3(0,.04,3.28),.057,spars,.049)
+	var block_material:=Deck.material(Color("#373c3a"),.23,.60)
+	boom_block=Deck.oval(main_rig,Vector3(0,-.105,2.63),Vector3(.16,.21,.25),block_material)
 	sail_cover=Deck.rod(main_rig,Vector3(0,.12,.05),Vector3(0,.14,3.12),.14,Deck.material(Color("#979d97")), .09)
 	sail_cover.visible=false
 	if lines.is_empty():
-		var line_mat:=Deck.material(Color("#b9aa89"))
-		for i in range(5):
-			var strand:=Deck.rod(hull,Vector3.ZERO,Vector3.UP,.013 if i>1 else .012,line_mat)
-			lines.append(strand)
+		for i in range(9):
+			var tracer:=Color("#784a37") if i<3 else (Color("#394d5b") if i<6 else Color("#655641"))
+			lines.append(Deck.rope(hull,.012 if i<3 else .010,Color("#c6b592"),tracer))
+		Deck.oval(hull,Vector3(.16,.86,2.64),Vector3(.19,.18,.20),block_material)
+		Deck.oval(hull,Vector3(0,1.48,-.72),Vector3(.105,.13,.15),block_material)
+		for side:float in [-1.,1.]:
+			Deck.oval(hull,Vector3(side*1.18,.89,.52),Vector3(.13,.13,.20),block_material)
 	var top:=7.54 if boat_name=="Pétrel" else 8.16
 	main_cloth=Deck.sail(main_rig,Vector3(0,.07,.045),Vector3(0,top,.045),Vector3(0,.14,3.24))
-	var ropes:=Deck.material(Color("#d4c9aa"))
-	Deck.rod(main_rig,Vector3(0,-.8,.01),Vector3(0,0,1.28),.019,ropes)
 	if head_rig.get_parent(): head_rig.get_parent().remove_child(head_rig)
 	hull.add_child(head_rig)
 	for child in head_rig.get_children():
@@ -265,11 +300,38 @@ func _build_boat()->void:
 	masthead.position=Vector3(0,10.15 if boat_name=="Pétrel" else 10.84,-.73)
 	last_shape=""
 
-func _line(strand:Node3D,a:Vector3,b:Vector3)->void:
-	var axis:=b-a
-	strand.position=(a+b)*.5
-	strand.quaternion=Quaternion(Vector3.UP,axis.normalized())
-	strand.scale=Vector3(1,axis.length(),1)
+func _build_deck_fittings()->void:
+	var bronze:=Deck.material(Color("#8e7656"),.64,.44)
+	var enamel:=Deck.material(Color("#333d3d"),.21,.58)
+	var metal:=Deck.material(Color("#9badaf"),.76,.33)
+	Deck.box(body,Vector3(-.46,.843,2.56),Vector3(.14,.09,.24),enamel)
+	pump_handle=Node3D.new()
+	body.add_child(pump_handle)
+	pump_handle.position=Vector3(-.46,.90,2.53)
+	Deck.rod(pump_handle,Vector3.ZERO,Vector3(.23,.26,.08),.012,bronze)
+	Deck.rod(pump_handle,Vector3(.18,.26,.08),Vector3(.29,.26,.08),.023,enamel)
+	# Short exposed tail where the working halyard runs through the mast guide.
+	halyard_check=Deck.rope(body,.011,Color("#d0ba91"),Color("#8b4f3d"))
+	Deck.lead_rope(halyard_check,Vector3(-.080,1.44,-.82),Vector3(-.080,2.62,-.81),.0)
+	Deck.box(body,Vector3(-.08,1.73,-.792),Vector3(.07,.10,.047),metal)
+	var stem:=-4.66*sim.length_scale
+	Deck.box(body,Vector3(0,1.29,stem),Vector3(.16,.06,.18),metal)
+	for side:float in [-1.,1.]:
+		Deck.rod(body,Vector3(side*.046,1.31,stem),Vector3(side*.037,1.45,stem+.04),.020,metal)
+	shackle_pin=Node3D.new()
+	body.add_child(shackle_pin)
+	shackle_pin.position=Vector3(0,1.39,stem+.025)
+	Deck.rod(shackle_pin,Vector3(-.064,0,0),Vector3(.061,0,0),.012,bronze)
+	Deck.oval(shackle_pin,Vector3(.064,0,0),Vector3(.035,.041,.035),bronze)
+	shackle_keeper=Deck.rod(body,Vector3(.071,1.47,stem+.046),Vector3(.071,1.41,stem+.041),.008,metal)
+
+func pose_deck_work(part:int,travel:float,keeper:float)->void:
+	match part:
+		0: pump_handle.rotation.z=-travel*.88
+		1: halyard_check.material_override.set_shader_parameter("chafe",.24+(.24-travel)*.58)
+		2:
+			shackle_pin.position.x=.064*(1.-travel)
+			shackle_keeper.rotation.x=lerpf(-1.25,.17,keeper)
 
 func _build_signal_meter()->void:
 	var ink:=Deck.material(Color("#34352e"))
@@ -378,6 +440,7 @@ func set_conditions(data:Dictionary)->void:
 		boat_name=new_boat
 		bow_wash.reset()
 		sim.fit_hull(boat_name)
+		wake_history.clear()
 		if mounted:
 			_build_boat()
 			_pose_hull()
@@ -433,8 +496,8 @@ func set_conditions(data:Dictionary)->void:
 	if home!=prior_home or (stamp_day!=int(c.get("day",1)) and departure):
 		_place_coast()
 	stamp_day=int(c.get("day",1))
-	coast.visible=coastal and station not in INSIDE
-	quay.visible=home and station not in INSIDE
+	coast.visible=coastal and not view_inside
+	quay.visible=home and not view_inside
 	main_cloth.visible=not home
 	jib.visible=not home
 	sail_cover.visible=home
@@ -543,14 +606,22 @@ func _place_coast()->void:
 
 func set_station(id:String)->void:
 	var previous:=station
-	walking=false
 	station=id.to_lower()
 	if station not in STATIONS and station not in INSIDE:station="helm"
-	look_offset=Vector2.ZERO
 	if not mounted:return
+	if previous==station and not camera_snap:return
 	var inside:=station in INSIDE
-	if inside!=(previous in INSIDE) or station in ["golondrina","title","exterior"] or previous in ["golondrina","title","exterior"]:
+	if camera_snap or station in REMOTE_VIEWS or previous in REMOTE_VIEWS:
+		look_offset=Vector2.ZERO
+		camera_path.clear()
+		camera_fade.modulate.a=0.
+		_show_camera_location(inside)
 		camera_snap=true
+		return
+	_plan_camera_walk(previous,inside)
+
+func _show_camera_location(inside:bool)->void:
+	view_inside=inside
 	camera.fov=62 if inside else (56 if station in ["title","exterior"] else 68)
 	cabin.visible=inside
 	hull.visible=not inside
@@ -562,33 +633,57 @@ func set_station(id:String)->void:
 	sun.visible=not inside
 	_update_environment()
 
+func _view_at(id:String)->Transform3D:
+	var key:=id
+	if key not in STATIONS:key="chart" if id in ["log","logbook","notebook","barograph"] else "cabin"
+	var points:Array=STATIONS[key]
+	return Transform3D(Basis.IDENTITY,points[0]).looking_at(points[1])
+
+func _camera_stop(id:String,inside:bool,fade:=0.)->void:
+	var pose:=_view_at(id)
+	var before:=camera_from if camera_path.is_empty() else camera_path[-1]
+	var distance:=pose.origin.distance_to(before.pose.origin)
+	var seconds:=clampf(.18+distance*.28,.22,.76)
+	if inside!=before.inside:seconds=.035
+	camera_path.append({"pose":pose,"inside":inside,"fade":fade,"seconds":seconds})
+
+func _walk_deck_between(first:int,last:int)->void:
+	var direction:=1 if first<=last else -1
+	for i in range(first,last+direction,direction):
+		_camera_stop(DECK_ROUTE[i],false)
+
+func _plan_camera_walk(previous:String,inside:bool)->void:
+	var interrupted:=not camera_path.is_empty()
+	camera_path.clear()
+	var initial:=view_pose
+	initial.basis=initial.basis*Basis(Vector3.UP,look_offset.x)*Basis(Vector3.RIGHT,look_offset.y)
+	camera_from={"pose":initial,"inside":view_inside,"fade":camera_fade.modulate.a}
+	camera_time=0.
+	look_offset=Vector2.ZERO
+	var from_deck:=int(STATION_ROUTE.get(previous,0))
+	if interrupted and not view_inside:
+		# Re-route from the closest section of the passageway when switching mid-walk.
+		for i in DECK_ROUTE.size():
+			if initial.origin.distance_squared_to(_view_at(DECK_ROUTE[i]).origin)<initial.origin.distance_squared_to(_view_at(DECK_ROUTE[from_deck]).origin):
+				from_deck=i
+	if view_inside!=inside:
+		if view_inside:
+			_camera_stop("ladder",true,1.)
+			_camera_stop("companionway",false,1.)
+			from_deck=0
+		else:
+			if from_deck>0:_walk_deck_between(from_deck,0)
+			_camera_stop("companionway",false,1.)
+			_camera_stop("ladder",true,1.)
+	if not inside:
+		var to_deck:=int(STATION_ROUTE.get(station,0))
+		if from_deck!=to_deck or view_inside:
+			_walk_deck_between(from_deck,to_deck)
+	_camera_stop(station,inside)
+
 func look_by(delta:Vector2)->void:
 	look_offset.x=wrapf(look_offset.x-delta.x*.0035,-PI,PI)
 	look_offset.y=clampf(look_offset.y-delta.y*.0034,-1.0,1.05)
-
-func walk_by(metres:Vector2)->void:
-	# Positive Y moves in the direction the player is looking. Guide a novice around the coaming.
-	if not mounted or metres.length_squared()<.000001 or station in INSIDE:return
-	if station in ["title","exterior","golondrina","home"]:return
-	if not walking:
-		walk_position=STATIONS[station][0]
-		walk_side=-1. if walk_position.x<0 else 1.
-		walking=true
-	var displacement:=Vector3(metres.x,0,-metres.y).rotated(Vector3.UP,look_offset.x)
-	var at:=walk_position+displacement
-	at.z=clampf(at.z,-4.25,3.97)
-	var half_beam:=1.48
-	if at.z<-.60:half_beam=lerpf(1.5,.13,pow(clampf((-at.z-.60)/4.10,0,1),1.5))
-	if at.z>2.70:half_beam=lerpf(1.40,.83,(at.z-2.70)/1.35)
-	at.x=clampf(at.x,-half_beam,half_beam)
-	var roof_edge:=lerpf(.75,1.16,clampf((at.z+1.92)/3.48,0,1))
-	var side_clearance:=roof_edge*smoothstep(-2.38,-1.92,at.z)*(1.-smoothstep(1.55,2.58,at.z))
-	if absf(at.x)<side_clearance:
-		at.x=walk_side*side_clearance
-	elif absf(at.x)>.07:
-		walk_side=signf(at.x)
-	at.y=2.21+.45*pow(clampf((-at.z-.5)/4.,0,1),1.55)
-	walk_position=at
 
 func respond_to(id:String)->void:
 	match id:
@@ -648,18 +743,25 @@ func _physics_process(delta:float)->void:
 	staysail.scale.x=sim.side_of_boom
 	var luff_axis:=Vector3(0,8.53 if boat_name=="Pétrel" else 9.15,3.91).normalized()
 	head_rig.quaternion=head_rig.quaternion.slerp(Quaternion(luff_axis,boom*.37),minf(1.,delta*2.))
-	var main_block:=main_rig.transform*Vector3(0,-.052,2.63)
+	var main_block:=main_rig.transform*boom_block.position
 	var main_base:=Vector3(.16,.86,2.64)
-	_line(lines[0],main_block,main_base)
-	_line(lines[1],main_block+Vector3(.04,0,0),main_base+Vector3(.08,0,-.05))
+	var block_axis:=main_rig.basis.x.normalized()*.038
+	var slack:=.012+.07*(1.-clampf(sim.cloth_load.x,0.,1.))
+	Deck.lead_rope(lines[0],main_block-block_axis,main_base-Vector3(.038,0,0),slack)
+	Deck.lead_rope(lines[1],main_block+block_axis,main_base+Vector3(.038,0,0),slack)
+	Deck.lead_rope(lines[2],main_base+Vector3(.056,.028,0),Vector3(.94,1.27,2.70),.105)
+	Deck.lead_rope(lines[8],Vector3(0,1.51,-.72),main_rig.transform*Vector3(0,-.032,1.05),.028)
 	var jib_clew:=head_rig.transform*Vector3(0,.25,4.11)
-	var fairlead:=Vector3(sim.side_of_boom*1.18,.89,.52)
-	_line(lines[2],jib_clew,fairlead)
-	_line(lines[3],fairlead,Vector3(sim.side_of_boom*1.04,1.35,1.59))
+	for i in range(2):
+		var side:=-1. if i==0 else 1.
+		var fairlead:=Vector3(side*1.18,.94,.52)
+		Deck.lead_rope(lines[3+i],jib_clew,fairlead,.030 if side==sim.side_of_boom else .18)
+		Deck.lead_rope(lines[5+i],fairlead,Vector3(side*1.035,1.345,1.58),.04)
 	var stay_end:=Vector3(sim.side_of_boom*.34,1.68,-.54)
-	_line(lines[4],stay_end,Vector3(sim.side_of_boom*.88,1.30,1.09))
-	lines[4].visible=staysail.visible
 	staysail.visible=boat_name!="Pétrel" and not broken_mast and not home
+	Deck.lead_rope(lines[7],stay_end,Vector3(sim.side_of_boom*.88,1.30,1.09),.047)
+	lines[7].visible=staysail.visible
+	for i in range(3,7): lines[i].visible=not home
 	main_cloth.visible=not home
 	jib.visible=not home
 	sail_cover.visible=home
@@ -694,29 +796,44 @@ func _physics_process(delta:float)->void:
 	coast.position=Vector3(coast_delta.x,-.12,coast_delta.y)
 	activity.advance(delta,hull,sim,sky_night)
 	bow_wash.tick(minf(delta,1./30.),sim,hull.transform,sky_night,str(conditions.get("event",""))=="moved_overnight")
-	wake_timer-=delta
-	if wake_timer<=0.0:
-		wake_timer=.48
-		_update_wake()
+	_update_wake()
 
 func _update_wake()->void:
 	if sim.held or str(conditions.get("event",""))=="moved_overnight":
 		wake_history.clear()
-	elif sim.speed>.38:
-		var stern:=hull.global_transform*Vector3(0,sim.load_waterline,4.45*sim.length_scale)
-		wake_history.insert(0,sim.water_position+Vector2(stern.x,stern.z))
-		if wake_history.size()>24:wake_history.resize(24)
-	elif not wake_history.is_empty():wake_history.remove_at(wake_history.size()-1)
-	var positions:=PackedVector2Array()
-	var widths:=PackedFloat32Array()
-	positions.resize(24)
-	widths.resize(24)
-	for i in range(wake_history.size()):
-		positions[i]=wake_history[i]-sim.water_position
-		widths[i]=.63+i*.12
-	sea_mat.set_shader_parameter("wake_points",positions)
-	sea_mat.set_shader_parameter("wake_widths",widths)
-	sea_mat.set_shader_parameter("wake_count",wake_history.size())
+		sea_mat.set_shader_parameter("wake_count",0)
+		return
+	# Sample the stern in ocean coordinates, so a turn leaves a curved track in the sea.
+	var heading:=deg_to_rad(sim.heading)
+	var stern:=sim.water_position+Vector2(-sin(heading),cos(heading))*4.43*sim.length_scale
+	var distance:=sim.distance_nm*1852.
+	var strength:=smoothstep(.45,2.8,sim.speed)
+	var count:=0
+	var bounds:=Rect2(stern-sim.water_position-Vector2(2.,2.),Vector2(4.,4.))
+	if strength>.005:
+		wake_points[0]=Vector4(stern.x-sim.water_position.x,stern.y-sim.water_position.y,0.,strength)
+		count=1
+		if sim.elapsed>=wake_timer:
+			wake_timer=sim.elapsed+.54
+			wake_history.insert(0,Vector4(stern.x,stern.y,sim.elapsed,distance))
+			if wake_history.size()>29: wake_history.resize(29)
+	while not wake_history.is_empty() and sim.elapsed-wake_history[-1].z>15.6:
+		wake_history.resize(wake_history.size()-1)
+	for sample in wake_history:
+		var age:=sim.elapsed-sample.z
+		if count>0 and age<.055: continue
+		var fade:=1.-smoothstep(1.5,15.6,age)
+		var wake_strength:=maxf(strength,.72*smoothstep(.0,1.4,(distance-sample.w)/maxf(age,.1)))
+		var local:=Vector2(sample.x,sample.y)-sim.water_position
+		var length_behind:=distance-sample.w
+		var width:=Vector2.ONE*(2.3+length_behind*.39)
+		bounds=bounds.expand(local-width).expand(local+width)
+		wake_points[count]=Vector4(local.x,local.y,length_behind,wake_strength*fade)
+		count+=1
+	if count>1:
+		sea_mat.set_shader_parameter("wake_points",wake_points)
+		sea_mat.set_shader_parameter("wake_bounds",Vector4(bounds.position.x,bounds.position.y,bounds.end.x,bounds.end.y))
+	sea_mat.set_shader_parameter("wake_count",count)
 
 func _body_direction(alt_az:Vector2)->Vector3:
 	var altitude:=deg_to_rad(alt_az.x)
@@ -735,6 +852,7 @@ func _update_environment()->void:
 	var solar:=Sights._sun(utc)
 	var coordinates:=Sights._horizon(latitude,longitude,float(solar.ra),float(solar.dec),sidereal)
 	var sun_direction:=_body_direction(coordinates)
+	sky_mat.set_shader_parameter("sun_radius",2.*sin(deg_to_rad(float(solar.sd))*.5))
 	var sun_height:=sun_direction.y
 	var day_mix:=smoothstep(-.16,.28,sun_height)
 	var gold:=(1.-smoothstep(.05,.48,absf(sun_height)))*day_mix
@@ -770,14 +888,38 @@ func _update_environment()->void:
 	weather_env.ambient_light_energy=(.48+cloud*.21)*(1.-sky_night*.47)
 	weather_env.fog_light_color=horizon
 	weather_env.fog_density=.009 if "fog" in weather_name else (.0028 if cloud>.75 else .0011)
-	var inside:=station in INSIDE
-	if inside:
+	if view_inside:
 		weather_env.ambient_light_color=Color("#b9b4a8")
 		weather_env.ambient_light_energy=.52
 		weather_env.fog_density=0.
 	inside_light.light_energy=.59 if momentary_lights else .86
 	if rain:
-		rain.emitting=not inside and _wet_weather()
+		rain.emitting=not view_inside and _wet_weather()
+
+func _advance_camera_path(delta:float)->void:
+	camera_time+=delta
+	var target:Dictionary=camera_path[0]
+	while not camera_path.is_empty() and camera_time>=float(target.seconds):
+		camera_time-=float(target.seconds)
+		camera_from=camera_path.pop_front()
+		if camera_path.is_empty():
+			view_pose=camera_from.pose
+			camera_fade.modulate.a=float(camera_from.fade)
+			if view_inside!=bool(camera_from.inside):_show_camera_location(bool(camera_from.inside))
+			return
+		target=camera_path[0]
+	var t:=clampf(camera_time/float(target.seconds),0.,1.)
+	var weight:=smoothstep(0.,1.,t)
+	var from:Transform3D=camera_from.pose
+	var to:Transform3D=target.pose
+	if bool(camera_from.inside)!=bool(target.inside):
+		view_pose=from if t<.5 else to
+		var inside:=bool(camera_from.inside) if t<.5 else bool(target.inside)
+		if view_inside!=inside:_show_camera_location(inside)
+	else:
+		view_pose=from.interpolate_with(to,weight)
+		view_pose.origin.y+=.025*sin(t*TAU)*sin(t*PI)*smoothstep(.15,.70,from.origin.distance_to(to.origin))
+	camera_fade.modulate.a=lerpf(camera_from.fade,target.fade,weight)
 
 func _process(delta:float)->void:
 	if not mounted:return
@@ -785,33 +927,33 @@ func _process(delta:float)->void:
 	if climate_clock>.5:
 		climate_clock=0.
 		_update_environment()
-	var key:=station
-	if key not in STATIONS:key="chart" if station in ["log","logbook","notebook","barograph"] else "cabin"
-	var points:Array=STATIONS[key]
-	var eye:Vector3=points[0]
-	var aim:Vector3=points[1]
-	var frame:=cabin.global_transform if station in INSIDE else hull.global_transform
+	var snap:=camera_snap
+	if camera_snap:
+		camera_path.clear()
+		camera_fade.modulate.a=0.
+		if view_inside!=(station in INSIDE):_show_camera_location(station in INSIDE)
+		camera_snap=false
+	if camera_path.is_empty():
+		view_pose=_view_at(station)
+	else:
+		_advance_camera_path(delta)
+	var frame:=cabin.global_transform if view_inside else hull.global_transform
+	var pose:=view_pose
 	if station=="golondrina" and activity.other_boat:
 		frame=activity.other_boat.global_transform
 	if station=="title":
-		eye=eye.rotated(Vector3.UP,sin(sim.elapsed*.038)*.20)
+		var eye:=pose.origin.rotated(Vector3.UP,sin(sim.elapsed*.038)*.20)
+		pose=Transform3D(Basis.IDENTITY,eye).looking_at(STATIONS.title[1])
 	if home and str(conditions.get("choice",""))=="ashore":
 		frame=quay.global_transform
-		eye=Vector3(-4.05,2.82,7.10)
-		aim=Vector3(.10,1.49,-.80)
+		pose=Transform3D(Basis.IDENTITY,Vector3(-4.05,2.82,7.10)).looking_at(Vector3(.10,1.49,-.80))
 	if station in ["title","exterior"]:
 		frame.basis=Basis(Vector3.UP,-deg_to_rad(sim.heading))
-	var camera_pos:=frame*eye
-	if walking:
-		aim+=walk_position-eye
-		camera_pos=frame*walk_position
-	var eye_up:=frame.basis.y.normalized()
-	if station not in INSIDE:
-		eye_up=eye_up.lerp(Vector3.UP,.52).normalized()
-	var base:=Transform3D(Basis(),camera_pos).looking_at(frame*aim,eye_up)
+	var base:=frame*pose
+	if not view_inside:
+		base=base.looking_at(base.origin-base.basis.z,frame.basis.y.lerp(Vector3.UP,.52).normalized())
 	base.basis=base.basis*Basis(Vector3.UP,look_offset.x)*Basis(Vector3.RIGHT,look_offset.y)
-	if camera_snap:
+	if snap or camera_fade.modulate.a>0. or not camera_path.is_empty():
 		camera.global_transform=base
-		camera_snap=false
 	else:
 		camera.global_transform=camera.global_transform.interpolate_with(base,1.-exp(-delta*9.0))

@@ -1,6 +1,7 @@
 extends RefCounted
 
 const SAIL_SHADER := preload("res://shaders/sea/sail.gdshader")
+const ROPE_SHADER := preload("res://shaders/sea/rigging.gdshader")
 const CANVAS := preload("res://assets/textures/sailcloth.webp")
 const TEAK := preload("res://assets/textures/teak.webp")
 const TEAK_NORMAL := preload("res://assets/textures/teak_normal.png")
@@ -36,6 +37,32 @@ static func rod(parent:Node3D,a:Vector3,b:Vector3,r:float,mat:Material,end_radiu
 	var body:=instance(parent,cyl,(a+b)*.5,mat)
 	body.quaternion=Quaternion(Vector3.UP,axis.normalized())
 	return body
+
+static func rope(parent:Node3D,radius:float,color:Color,tracer:Color)->MeshInstance3D:
+	var mat:=ShaderMaterial.new()
+	mat.shader=ROPE_SHADER
+	mat.set_shader_parameter("fibre_color",color)
+	mat.set_shader_parameter("tracer_color",tracer)
+	var strand:=rod(parent,Vector3.ZERO,Vector3.UP,radius,mat)
+	var tube:=strand.mesh as CylinderMesh
+	tube.rings=8
+	tube.cap_top=false
+	tube.cap_bottom=false
+	strand.extra_cull_margin=.45
+	return strand
+
+static func lead_rope(strand:MeshInstance3D,a:Vector3,b:Vector3,slack:float)->void:
+	var axis:=b-a
+	var length:=maxf(.001,axis.length())
+	var direction:=axis/length
+	strand.position=(a+b)*.5
+	strand.quaternion=Quaternion(Vector3.UP,direction)
+	strand.scale=Vector3(1.,length,1.)
+	var drop:=Vector3.DOWN.slide(direction)*slack
+	var local_drop:=strand.quaternion.inverse()*drop
+	var mat:=strand.material_override as ShaderMaterial
+	mat.set_shader_parameter("sag",Vector3(local_drop.x,local_drop.y/length,local_drop.z))
+	mat.set_shader_parameter("metres",length)
 
 static func box(parent:Node3D,at:Vector3,size:Vector3,mat:Material)->MeshInstance3D:
 	var mesh:=BoxMesh.new()
@@ -144,9 +171,9 @@ static func water_mesh()->ArrayMesh:
 	var vertices:=PackedVector3Array([Vector3.ZERO])
 	var indices:=PackedInt32Array()
 	var count:=120 if OS.has_feature("mobile") else 164
-	var rings:=104
+	var rings:=122
 	for ring in range(rings):
-		var radius:=(exp((ring+1)*.057)-1.0)*6.2
+		var radius:=(exp(mini(ring+1,34)*.027+maxi(0,ring+1-34)*.057)-1.0)*6.2
 		var start:=vertices.size()
 		for j in range(count):
 			var angle:=TAU*j/count

@@ -58,6 +58,20 @@ func run()->void:
 				greatest=maxf(greatest,absf(actual-expected))
 				samples+=1
 	print("CPU hull field vs rendered shader field: %d samples, maximum %.6f m" % [samples,greatest])
+	points[0]=Vector2.ZERO
+	points[1]=Vector2(3.5,0.)
+	mat.set_shader_parameter("points",points)
+	mat.set_shader_parameter("deck_sections",world.sea_mat.get_shader_parameter("deck_sections"))
+	mat.set_shader_parameter("water_to_hull",Transform3D(Basis.IDENTITY,Vector3.UP*1.1))
+	await process_frame
+	await RenderingServer.frame_post_draw
+	var deck_probe:=viewport.get_texture().get_image()
+	var under:=deck_probe.get_pixel(0,1)
+	var sea:=deck_probe.get_pixel(1,1)
+	var deck_clear:=((under.r8*256+under.g8)/65535.)*16.-8.<-.40
+	var swell_untouched:=absf(((sea.r8*256+sea.g8)/65535.)*16.-9.7)<.001
 	if greatest>.001:
 		push_error("GPU water and CPU buoyancy diverged by more than a millimetre.")
-	quit(1 if greatest>.001 else 0)
+	if not deck_clear or not swell_untouched:
+		push_error("A deep crest should clear the deck while leaving the surrounding sea at full height.")
+	quit(1 if greatest>.001 or not deck_clear or not swell_untouched else 0)

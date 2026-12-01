@@ -34,7 +34,7 @@ func act(id:String) -> bool:
 	return await click(id,&"action_id")
 
 func check_hud() -> void:
-	for id in ["menu","walk","papers","stations","watch"]:
+	for id in ["menu","sheet","papers","stations","watch"]:
 		var key:=find_key(id)
 		check(key!=null,"Pictogram available for "+id)
 		if key==null: continue
@@ -51,18 +51,21 @@ func check_hud() -> void:
 		var area:Rect2=watch.get_global_rect()
 		ui._show_hint("Check the working jib and shorten the mainsail before the next squall reaches the bow.",area)
 		var long_height:float=ui.hint_panel.size.y
-		ui._show_hint("Walk the deck · W",area)
+		ui._show_hint("Boat stations · Tab",area)
 		check(ui.hint_panel.size.y<55 and long_height>ui.hint_panel.size.y,"A short tooltip takes one line even after a wrapped notice")
 	ui.tiller.value=0.6
 	check(is_equal_approx(game.manual,0.6),"Moving the tiller steers")
 	ui.tiller.drag_ended.emit(true)
 	check(is_zero_approx(game.manual),"Releasing the tiller centers it")
-	await click("walk")
-	check(ui.walking and ui.walking_pad.visible and not ui.tiller.is_visible_in_tree() and game.world.station=="deck","Walk mode puts the skipper on deck")
-	for move in ["left","aft","forward","right"]:
-		check(find_key("move_"+move)!=null,"Deck direction key "+move)
-	await click("walk")
-	check(not ui.walking and ui.tiller.is_visible_in_tree() and game.world.station=="helm","Return to the helm")
+	await click("sheet")
+	check(is_instance_valid(ui.sailing_reading) and ui.sailing_reading.text.contains("kn"),"Quick trim shows live speed while the mainsheet is open")
+	await click("close")
+	await station("deck")
+	await click("close")
+	check(not ui.tiller.is_visible_in_tree() and game.world.station=="deck","Station selection takes the skipper out of the cockpit")
+	await station("helm")
+	await click("close")
+	check(ui.tiller.is_visible_in_tree() and game.world.station=="helm","Return to the helm")
 	await click("instruments")
 	check(ui.page_name.text=="Instruments","Sailing instruments open from live readout")
 	await click("close")
@@ -137,10 +140,27 @@ func run() -> void:
 	await click("station_chart")
 	await station("deck")
 	await act("rounds")
-	await click("round_0")
-	await click("round_1")
-	await click("round_2")
+	var grip:=InputEventMouseButton.new()
+	grip.button_index=MOUSE_BUTTON_LEFT
+	grip.pressed=true
+	ui.deck_check.drawing.gui_input.emit(grip)
+	var stroke:=InputEventMouseMotion.new()
+	for i in 3:
+		stroke.relative=Vector2(0,72)
+		ui.deck_check.drawing.gui_input.emit(stroke)
+		stroke.relative=Vector2(0,-72)
+		ui.deck_check.drawing.gui_input.emit(stroke)
+	check(ui.deck_check.strokes==3,"Three full pump strokes clear the bilge")
+	await click("round_next")
+	await snapshot("halyard")
+	await click("round_next")
+	check(not ui.deck_check.keeper_slider.editable,"The keeper starts locked until the pin is seated")
+	var pin:HSlider=ui.deck_check.travel_slider
+	pin.value=1.
+	ui.deck_check.keeper_slider.value=1.
+	await click("round_next")
 	check(game.state.phase==4,"Deck rounds open the radio schedule")
+	check(game.state.deck_risk.gland==0. and game.state.deck_risk.halyard>0. and game.state.deck_risk.headstay==0.,"Skipping the halyard check raises only that part's future risk")
 	await station("radio")
 	await work("tune")
 	await click("plot_fleet")
@@ -162,7 +182,18 @@ func run() -> void:
 	await click("save_quit")
 	await click("resume")
 	check(game.state.day==2 and not game.state.journal.is_empty(),"Resume returns to day two with log")
+	check(game.state.deck_risk.halyard>0.,"The fitting's future risk is saved across watches")
 	await snapshot("day_two")
+	await click("menu")
+	await click("debug")
+	await click("debug_weather")
+	await click("debug_option_Following gale")
+	check(game.state.weather=="Following gale" and is_equal_approx(game.world.sim.target_wind,35.),"Debug weather reached the live sea")
+	await click("menu")
+	await click("debug")
+	await click("debug_event")
+	await click("debug_option_flat_ring")
+	check(game.state.event=="flat_ring" and game.world.sim.flat_ring,"Debug story events use the live event behavior")
 	# The passage test sails to these states. Exercise their actual navigation controls here.
 	game.voyage.s.ending="last_calm"
 	game._sync()
