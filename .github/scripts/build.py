@@ -1,4 +1,4 @@
-"""Check the starter and export a versioned release for each revision in a push."""
+"""Check Slack Water and export a versioned release for each revision in a push."""
 
 import hashlib
 import json
@@ -35,6 +35,8 @@ def godot(args, cwd, *, binary=None, signing=False):
 def check_project(checkout):
     godot(["--editor", "--import"], checkout)
     godot(["--quit-after", "10"], checkout)
+    for test in sorted((checkout / "tests").rglob("*_test.gd")):
+        godot(["--script", str(test.relative_to(checkout))], checkout)
 
 
 def stamp_version(checkout, code):

@@ -1,0 +1,63 @@
+extends SceneTree
+
+const World:=preload("res://scripts/sea/world.gd")
+const PROBE:=preload("res://tests/sea/surface_probe.gdshader")
+const WAVE_PARAMETERS:=["wave_x","wave_z","wave_k","wave_omega","wave_phase","wave_amplitude","wave_sharpness","boat_offset","clock","sea_state","flat_ring"]
+
+func _initialize()->void:
+	call_deferred("run")
+
+func run()->void:
+	if DisplayServer.get_name()=="headless":
+		print("Wavefield readback requires a graphics context. Run this script in the Compatibility renderer.")
+		quit()
+		return
+	var world:=World.new()
+	root.add_child(world)
+	world.set_physics_process(false)
+	world.set_process(false)
+	world.sim.heading=137.
+	world.sim.pitch=.19
+	world.sim.roll=-.27
+	world.sim.heave=.16
+	world.sim.water_position=Vector2(73.2,-45.8)
+	world.sim.elapsed=47.5
+	var viewport:=SubViewport.new()
+	viewport.size=Vector2i(32,2)
+	viewport.disable_3d=true
+	viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS
+	root.add_child(viewport)
+	var rectangle:=ColorRect.new()
+	viewport.add_child(rectangle)
+	rectangle.size=Vector2(32,2)
+	var mat:=ShaderMaterial.new()
+	mat.shader=PROBE
+	rectangle.material=mat
+	var points:=PackedVector2Array()
+	var orientation:=world.sim.hull_basis()
+	for i in 24:
+		var p:Vector3=orientation*world.sim.hull_points[(i*3)%world.sim.hull_points.size()]
+		points.append(Vector2(p.x,p.z))
+	for distance:float in [0.,12.,41.,43.,51.,60.,68.,100.]:points.append(Vector2(distance,0))
+	mat.set_shader_parameter("points",points)
+	var greatest:=0.
+	var samples:=0
+	for flat in [false,true]:
+		for state:float in [.07,.92,2.45]:
+			world.sim.wave_scale=state
+			world.set_conditions({"day":2,"wind_knots":18.,"event":"flat_ring" if flat else ""})
+			world._physics_process(1./60.)
+			for key in WAVE_PARAMETERS:mat.set_shader_parameter(key,world.sea_mat.get_shader_parameter(key))
+			await process_frame
+			await RenderingServer.frame_post_draw
+			var pixels:=viewport.get_texture().get_image()
+			for i in points.size():
+				var c:=pixels.get_pixel(i,0)
+				var actual:=((c.r8*256+c.g8)/65535.)*16.-8.
+				var expected:=world.sim.wave_at(points[i]+world.sim.water_position)
+				greatest=maxf(greatest,absf(actual-expected))
+				samples+=1
+	print("CPU hull field vs rendered shader field: %d samples, maximum %.6f m" % [samples,greatest])
+	if greatest>.001:
+		push_error("GPU water and CPU buoyancy diverged by more than a millimetre.")
+	quit(1 if greatest>.001 else 0)

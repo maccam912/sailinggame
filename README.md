@@ -1,18 +1,32 @@
-# Sailing Game
+# Slack Water
 
-Single-player sailing game starter built with Godot 4.7.2. The main scene is a 3D root with a camera and a placeholder title. It uses Godot's Compatibility renderer.
+A single-player sailing game set in the 1998 Anniversary Globe. Kit Aronsen leaves Falmouth alone aboard the 32-foot cutter *Meridian*. Sail a watch at a time, plot the passage on paper, patch what breaks and listen for the other skippers on HF. After Kit’s voyage, Inès Lacombe can cast off nine days behind the fleet aboard *Pétrel*.
 
-## Developing locally
+## Your first watch
 
-1. Install Git LFS and run `git lfs install` before cloning. After cloning, run `git lfs pull` to hydrate any binary assets.
-2. Open `project.godot` in Godot 4.7.2 and press **F6** to run an open scene or **F5** to run the project.
-3. Put scenes in `scenes/` and game assets under `assets/`. Git LFS tracks the binary media and models listed in `.gitattributes`. Godot scenes, scripts, and UID files stay in Git.
+Choose **Cast off**, then **Take watch**. The amber clipboard opens the watch bill. It explains your next job and takes you to the station. Start by reading the morning glass. The mainsheet changes the sail angle, the two telltales show its trim, and the vane holds the course while you leave the tiller. The balance helper is available during the morning sail check.
 
-For a headless check with Godot on your PATH:
+Drag the view to look around. Drag the tiller or use **A/D** to turn. Tap the footsteps or press **W** to walk the deck with the arrows or **W/A/S/D**. Tap the boat silhouette for the station list, or the compass for labeled readings. Hold a cockpit button for its tooltip.
 
-```sh
-GODOT_BIN=godot python3 .github/scripts/build.py check
-```
+| Control | Use |
+| --- | --- |
+| Q | Read the watch bill |
+| Tab | Choose a boat station |
+| 1–6 | Cockpit, deck, chart table, radio, log, bunk |
+| C | Study the full passage chart |
+| L / Papers | Glance down at the chart or log while sailing |
+| Escape | Put down the current instrument or open the pause menu |
+
+A balanced boat can stand an uneventful watch on the wind vane. Spend the time on sights, radio reports or repairs when conditions change. The log saves after actions, periodically under way and when the app goes into the background. **Resume** returns to the saved watch. You can continue sailing if you retire from the race.
+
+## Run or build locally
+
+1. Install Git LFS, clone the repository, and run `git lfs pull`.
+2. Open `project.godot` in Godot 4.7.2 and press **F5**, or run `godot --path .`.
+3. Run the import, startup and voyage checks with `GODOT_BIN=godot python3 .github/scripts/build.py check`.
+4. Use the included macOS, Linux, Windows or Android export preset to build the game. All game media ships locally. The optional fleet voice setting uses an available on-device English voice.
+
+The Blender models and their authoring script, generated raster materials and ElevenLabs recordings are included. The exact art prompts are in [the artwork notes](tools/image_prompts.md). The chart uses public-domain Natural Earth coastlines. Font licenses are under `assets/fonts/`.
 
 ## Builds
 
