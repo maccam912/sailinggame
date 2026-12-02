@@ -56,11 +56,16 @@ func start(who: String) -> bool:
 	state = voyage.status()
 	world.reset_passage()
 	_sync()
-	if who=="resume": world.activity.restore_sighting(voyage.s.get("sighting",{}),world.sim)
+	if who=="resume":
+		world.activity.restore_sighting(voyage.s.get("sighting",{}),world.sim)
+		world.activity.lights.restore(voyage.s.get("light_sighting",{}),world.sim)
+	voyage.float_rail_distance=world.activity.fishing_float_reach(world.sim)
 	return true
 
 func _capture_sighting() -> void:
 	if not playing or state.is_empty() or state.day!=voyage.s.day or state.skipper!=voyage.s.skipper: return
+	if state.event==voyage.s.event:
+		voyage.s.light_sighting=world.activity.lights.capture(world.sim)
 	if state.encounter==voyage.s.encounter:
 		voyage.s.sighting=world.activity.capture_sighting(world.sim)
 
@@ -119,6 +124,7 @@ func _set_controls() -> void:
 	world.set_controls(sheet_preview if sheet_preview>=0.0 else float(state.trim),manual,bool(state.vane),float(state.course))
 
 func take_action(id: String, quality: float, skill: String, reading := -1.0, deck_checks := {}) -> String:
+	if id=="float": voyage.float_rail_distance=world.activity.fishing_float_reach(world.sim)
 	last_day_before_act=int(state.day)
 	var latitude:float=state.true_lat
 	var longitude:float=state.true_lon
@@ -138,9 +144,11 @@ func take_action(id: String, quality: float, skill: String, reading := -1.0, dec
 	if id in ["help","mislead","silent","phone","press","divert","report_fix"]: cue="radio"
 	if id.begins_with("log_") or id in ["plot","reckon","check","copy_home","recheck"]: cue="pencil"
 	if cue!="": soundscape.play_cue(cue)
+	var moved:bool=voyage.s.true_lat!=latitude or voyage.s.true_lon!=longitude
+	var time_passed:bool=voyage.s.day!=state.day or voyage.s.hour!=state.hour
 	if id=="start_ines":
 		world.reset_passage()
-	elif voyage.s.true_lat!=latitude or voyage.s.true_lon!=longitude:
+	elif moved or (time_passed and voyage.s.ending==""):
 		_relocate_after_jump(latitude,longitude)
 	_sync()
 	world.respond_to(id)
@@ -153,8 +161,8 @@ func _relocate_after_jump(latitude:float,longitude:float) -> void:
 	var displacement:=Vector2(east,-north)
 	if not voyage.s.departure_position.is_empty():
 		# Passing time can sail beyond the marks, but only a live pass rounds one.
-		var local:Vector2=world.sim.water_position+displacement
-		voyage.s.departure_position=[] if local.length()>350. else [local.x,local.y]
+		var from_port:Vector2=world.sim.water_position-world.departure_marks.water_origin+displacement
+		voyage.s.departure_position=[from_port.x,from_port.y]
 	var hours:float=(voyage.s.day-state.day)*24.+voyage.s.hour-state.hour
 	world.advance_water(displacement,maxf(0.,hours)*3600.)
 
@@ -170,10 +178,12 @@ func _sync() -> void:
 	settings.held=state.event in ["held_level","sky_ring"] or settings.harbor and state.ending!=""
 	if str(state.skipper)!=last_skipper:
 		if not state.departure_position.is_empty():
-			world.sim.water_position=Vector2(state.departure_position[0], state.departure_position[1])
+			var from_port:=Vector2(state.departure_position[0],state.departure_position[1])
+			if from_port.length()<=world.departure_marks.PILOTAGE_RANGE: world.sim.water_position=from_port
 		world.restore_heading(float(state.get("heading",state.course)))
 		last_skipper=str(state.skipper)
 	world.set_conditions(settings)
+	voyage.float_rail_distance=world.activity.fishing_float_reach(world.sim)
 	_set_controls()
 	instruments=world.read_instruments()
 	var sheltered: bool=world.view_inside
@@ -211,7 +221,7 @@ func _process(delta: float) -> void:
 	if absf(manual)>0.01:
 		voyage.set_helm(float(state.trim),live_course,false)
 	voyage.s.heading=live_course
-	var mark_notice:String=voyage.observe_departure(world.sim.water_position)
+	var mark_notice:String=voyage.observe_departure(world.sim.water_position-world.departure_marks.water_origin)
 	if not mark_notice.is_empty(): interface.notify_watch(mark_notice)
 	voyage.watch(elapsed,{"speed_knots":live_speed,"heading":live_course,
 		"track_speed_knots":instruments.track_speed_knots,"track_heading":instruments.track_heading})

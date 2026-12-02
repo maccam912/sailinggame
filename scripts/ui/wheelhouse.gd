@@ -55,6 +55,7 @@ var pilot_run: Label
 var round_step := 0
 var round_scores := {}
 var deck_check
+var float_hook:Button
 var marks_done := {}
 var chart_scale_button: Button
 var chart
@@ -356,9 +357,10 @@ func _sailing_feedback(st:Dictionary,obs:Dictionary) -> void:
 	pilot_card.visible=helm
 	var bearing:float=st.recommended_course
 	var stage:=int(st.departure_stage)
-	var pilotage:bool=not st.departure_position.is_empty() and stage<DepartureMarks.NAMES.size()
+	var from_port:Vector2=game.world.sim.water_position-game.world.departure_marks.water_origin
+	var pilotage:bool=not st.departure_position.is_empty() and stage<DepartureMarks.NAMES.size() and from_port.length()<=DepartureMarks.PILOTAGE_RANGE
 	if pilotage:
-		var offset:Vector2=DepartureMarks.anchor(stage)-game.world.sim.water_position
+		var offset:Vector2=DepartureMarks.anchor(stage)-from_port
 		bearing=fposmod(rad_to_deg(atan2(offset.x,-offset.y)),360.)
 		pilot_bearing.text="%s   %d m   %03d°"%[DepartureMarks.NAMES[stage],roundi(offset.length()),posmod(roundi(bearing),360)]
 	else:
@@ -398,6 +400,7 @@ func _clear_page() -> void:
 	tool_ui = null
 	sailing_reading = null
 	deck_check = null
+	float_hook = null
 	chart = null
 	action_id = ""
 	if game and game.playing:
@@ -495,11 +498,25 @@ func _work_button(a:Dictionary,paper:bool,primary:bool) -> void:
 	btn.disabled=a.get("disabled",false)
 	btn.tooltip_text=str(a.get("hint",""))
 	btn.accessibility_description=btn.tooltip_text
+	if id=="float":
+		float_hook=btn
+		_update_float_hook()
+
+func _update_float_hook() -> void:
+	float_hook.visible=game.state.encounter=="float" and not game.state.float_dropped and not game.state.float_back
+	if not float_hook.visible: return
+	var reach:float=game.voyage.float_rail_distance
+	float_hook.disabled=reach>game.voyage.BOAT_HOOK_REACH
+	float_hook.text="Mark and release the float"
+	if float_hook.disabled:
+		float_hook.text="Float out of reach" if is_inf(reach) else "Float   ·   %d m from the rail"%ceili(reach)
+	float_hook.accessibility_name=float_hook.text
 
 func update_hud() -> void:
 	if not game.playing or not is_instance_valid(hud): return
 	var st:Dictionary=game.state
 	var obs:Dictionary=game.instruments
+	if is_instance_valid(float_hook): _update_float_hook()
 	clock_readout.clock_text=st.clock
 	clock_readout.day=int(st.day)
 	clock_readout.queue_redraw()

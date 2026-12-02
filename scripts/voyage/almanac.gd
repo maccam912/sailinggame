@@ -35,7 +35,7 @@ const ENCOUNTERS := {
 	"flying_fish":["Flying fish","A silver fish in the scupper. The bow is a metre above the water."],
 	"dolphins":["Bow riders","Two pale outlines in the bow wave. Each turn leaves a green trail of plankton."],
 	"plankton":["A luminous wake","The water coming off the rudder glitters. A bucketful glows when you stir it."],
-	"ship":["Crossing lights","A white masthead light above a red sidelight moves across the bow. The bearing is changing."],
+	"ship":["Crossing lights","A ship’s white masthead light and lower sidelight move across the bow. The bearing is changing."],
 	"float":["A fishing float","A sun-bleached fishing float noses through the chop. Its cracked orange paint has a thumbprint shape."],
 	"tree":["A tree at sea","A tangle of roots breaks the surface. A pale length of trunk rolls into view behind it. Give it a wide berth."],
 	"sail":["A sail on the horizon","A little triangle of cream cloth. For half a minute there is another boat in the world."],

@@ -18,6 +18,25 @@ static func material(color:Color,metallic:=0.0,roughness:=.72)->StandardMaterial
 	mat.roughness=roughness
 	return mat
 
+static func fishing_float(parent:Node3D) -> Node3D:
+	var float_body:=Node3D.new()
+	float_body.name="Thumbprint float"
+	parent.add_child(float_body)
+	var paint:=material(Color("#c57c48"),.03,.67)
+	var cork:=material(Color("#c3aa85"),0.,.87)
+	var spar:=material(Color("#493f33"))
+	var body:=SphereMesh.new()
+	body.radial_segments=32
+	body.rings=16
+	paint.albedo_texture=CANVAS
+	var painted:=instance(float_body,body,Vector3(0,.11,0),paint)
+	painted.scale=Vector3(.44,.53,.51)
+	# A thumb of bare cork identifies the same float in the cockpit later.
+	oval(float_body,Vector3(.202,.16,-.053),Vector3(.035,.088,.084),cork)
+	rod(float_body,Vector3(0,.32,0),Vector3(.02,.84,0),.031,spar,.022)
+	rod(float_body,Vector3(.02,.77,0),Vector3(.02,.85,0),.024,cork)
+	return float_body
+
 static func instance(parent:Node3D,mesh:Mesh,at:Vector3,mat:Material=null)->MeshInstance3D:
 	var body:=MeshInstance3D.new()
 	body.mesh=mesh

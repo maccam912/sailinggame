@@ -19,10 +19,12 @@ const TIPS := [
 ]
 const WATCH_NAMES := ["Dawn watch","Morning watch","Noon sight","Afternoon watch","Fleet schedule","Evening log","Night watch"]
 const DepartureMarks := preload("res://scripts/sea/departure_marks.gd")
+const BOAT_HOOK_REACH := 3.0
 const ROUND_PARTS := {"gland":"shaft seal","halyard":"halyard","headstay":"bow shackle"}
 var save_path := "user://slack_water_v1.json"
 var s:Dictionary = {}
 var archive:Dictionary = {}
+var float_rail_distance:=INF
 var busy := false
 var handling_load := false
 var pending_hours := 0.0
@@ -85,16 +87,19 @@ func resume_game() -> bool:
 	# JSON has a single numeric type. Restore discrete fields before using calendar modulo or indices.
 	for field in ["day","phase","region_i","spares","seed","last_fix_day","float_day","last_workday"]:
 		s[field]=int(s[field])
-	# Older logs have no local pilotage track. Offer the marks only at cast-off.
-	if not s.has("departure_position"):
-		s.departure_position=[0.0,0.0] if s.nm<0.05 and s.day==(10 if s.skipper=="ines" else 1) else []
-		s.departure_stage=0
+	# Recover the charted origin for logs that retired the marks at 350 m.
+	if not s.has("departure_stage"): s.departure_stage=0
+	if not s.has("departure_position"): s.departure_position=[]
+	if s.departure_position.is_empty() and s.day==(10 if s.skipper=="ines" else 1):
+		var from_port:=DepartureMarks.from_falmouth(s.true_lat,s.true_lon)
+		s.departure_position=[from_port.x,from_port.y]
 	archive = data.get("archive",{})
 	_reset_timers()
 	changed.emit()
 	return true
 
 func _reset_timers() -> void:
+	float_rail_distance=INF
 	busy=false
 	pending_hours=0.0
 	checkpoint_seconds=0.0
@@ -188,6 +193,7 @@ func _deal_day() -> void:
 	s.run=0.0
 	s.encounter=""
 	s.sighting={}
+	s.light_sighting={}
 	s.event=""
 	s.event_due=""
 	s.lights=false
@@ -309,7 +315,11 @@ func _trigger_event(override_id: String="") -> void:
 		s.target_fix={"day":s.day,"hour":6.0,"true_lat":s.true_lat,"true_lon":s.true_lon,"lat":s.true_lat,"lon":s.true_lon,"dr_lat":s.dr_lat,"dr_lon":s.dr_lon}
 		s.dr_error+=40.0
 		_lead("discrepancy")
-	if id=="float_returned": s.float_back=true
+	if id=="float_returned":
+		s.float_back=true
+		if s.encounter=="float":
+			s.encounter=""
+			s.sighting={}
 	if id=="pacing_lights" and s.day==66: _lead("mirror")
 	s.event=id
 	s.lights=id not in ["moved_overnight","float_returned","prop_taken","paddle_taken"]
@@ -550,8 +560,7 @@ func observe_departure(position:Vector2) -> String:
 	if s.departure_position.is_empty(): return ""
 	var previous:=Vector2(s.departure_position[0],s.departure_position[1])
 	s.departure_position=[position.x,position.y]
-	if position.length()>350.0:
-		s.departure_position=[]
+	if position.length()>DepartureMarks.PILOTAGE_RANGE:
 		return ""
 	var stage:=int(s.departure_stage)
 	if stage>=DepartureMarks.OFFSETS.size(): return ""
@@ -872,7 +881,10 @@ func panel(station:String) -> Dictionary:
 			if phase==3 and not s.worked.has("rounds"):
 				actions.append(_a("rounds","Inspect the working gear","Check the fitting most exposed on this watch."))
 			if (_rain() or s.stores<45) and not s.worked.has("provision"): actions.append(_a("provision", "Catch rainwater" if _rain() else "Set a fishing line","Top up provisions for the coming days."))
-			if s.encounter=="float" and not s.float_dropped: actions.append(_a("float","Mark and release the float","Scratch your sail number in the paint, then drop it astern."))
+			if s.encounter=="float" and not s.float_dropped and not s.float_back:
+				var fishing_float:=_a("float","Mark and release the float","Bring the float within three metres of the rail to catch it with the boat hook.")
+				fishing_float.disabled=float_rail_distance>BOAT_HOOK_REACH
+				actions.append(fishing_float)
 			if s.encounter!="": body+="\n"+SeaBook.ENCOUNTERS[s.encounter][1]
 			if not s.bodges.is_empty(): body+="\nLast repair: "+str(s.bodges.back().title)+"."
 		"radio":
@@ -955,7 +967,7 @@ func _available(id:String) -> bool:
 		return false
 	for station in ["helm","chart","deck","radio","log","bunk","story"]:
 		for a in panel(station).actions:
-			if a.id==id: return true
+			if a.id==id: return not a.get("disabled",false)
 	return false
 
 func act(id:String, quality:float=1.0, deck_checks:Dictionary={}, persist:bool=true) -> String:
@@ -1275,6 +1287,7 @@ func _act_story(id:String) -> String:
 		"racing": return "Course held. Moira repeats the lookout to every boat within range."
 		"board","pass":
 			s.event_seen.append("golondrina")
+			s.golondrina_day=s.day
 			s.tomas_log=id=="board"
 			var evidence := "His boots are dry, his tether clips to the jackline, and the harness clip is closed on nothing. The log ends with the compass bearing." if s.tomas_log else "Golondrina sails on through a private calm. Nobody comes on deck."
 			_evidence("Golondrina",evidence)

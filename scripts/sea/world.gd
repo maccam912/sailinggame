@@ -534,10 +534,11 @@ func set_conditions(data:Dictionary)->void:
 		sim.sail_factor/=polar_loss
 	if not mounted: return
 	var cast_off_credits:=str(c.get("ending",""))=="credits" and boat_name=="Meridian"
-	if (home and not prior_home) or (stamp_day!=int(c.get("day",1)) and (departure or cast_off_credits)):
+	if new_passage or (home and not prior_home) or (stamp_day!=int(c.get("day",1)) and (departure or cast_off_credits)):
 		_place_coast()
 	stamp_day=int(c.get("day",1))
 	coast.visible=coastal and not view_inside
+	_update_departure_marks()
 	quay.visible=home and not view_inside
 	main_cloth.visible=not home
 	jib.visible=not home
@@ -545,8 +546,14 @@ func set_conditions(data:Dictionary)->void:
 	sea_mat.set_shader_parameter("flat_ring",1. if flat else 0.)
 	sky_mat.set_shader_parameter("sky_ring",1. if final_calm else 0.)
 	var encounter_id:=str(c.get("encounter",""))
-	if bool(c.get("derelict",false)) or event=="golondrina" or station=="golondrina":encounter_id="golondrina"
-	activity.set_activity(encounter_id,event,momentary_lights,sim)
+	var searched_cutter:=int(c.get("golondrina_day",-1))==int(c.get("day",1))
+	if bool(c.get("derelict",false)) or "ghost" in c.get("lead_queue",[]) or searched_cutter or event=="golondrina" or station=="golondrina":
+		encounter_id="golondrina"
+	var light_event:=event
+	if event=="pacing_lights" and c.get("lights_waiting",false): light_event="waiting_lights"
+	if str(c.get("ending",""))=="credits" and c.get("choice","")=="cast_off": light_event="following_home"
+	activity.set_activity(encounter_id,light_event,momentary_lights,sim)
+	sea_mat.set_shader_parameter("luminous_wake", activity.kind in ["plankton", "dolphins"])
 	var shape:="%s|%s|%s|%s|%s" % [broken_mast,c.get("prop_lost",false),c.get("vane_lost",false),c.get("float_returned",false) or event=="float_returned",str(repairs)]
 	if shape!=last_shape:
 		last_shape=shape
@@ -576,7 +583,9 @@ func _update_evidence(c:Dictionary,event:String)->void:
 	if not windvane.visible:
 		Deck.box(deck_prop,Vector3(-.18,.017,.035),Vector3(.30,.022,.52),Deck.material(Color("#c0ac82")))
 	if bool(c.get("float_returned",false)) or event=="float_returned":
-		Deck.oval(deck_prop,Vector3(-.21,.115,-.38),Vector3(.23,.24,.30),Deck.material(Color("#ae785d")))
+		var returned:=Deck.fishing_float(deck_prop)
+		returned.position=Vector3(-.21,.21,-.38)
+		returned.rotation=Vector3(.30,-.62,-1.38)
 	var jury:=broken_mast
 	marker=Node3D.new()
 	deck_frame.add_child(marker)
@@ -624,7 +633,7 @@ func reset_passage()->void:
 	camera_snap=true
 	if not mounted:return
 	_pose_hull()
-	activity.maneuver=""
+	activity.lights.reset()
 	activity.set_activity("","",false,sim)
 	_update_wake()
 	set_station("helm")
@@ -633,14 +642,14 @@ func reset_passage()->void:
 # Rebase the local sea after a passage jump. Old sightings stay in the water
 # we sailed through, and the next watch starts with metre-scale mesh coordinates.
 func advance_water(distance:Vector2,elapsed_seconds:float=0.)->void:
-	activity.water_anchor+=activity.water_velocity*elapsed_seconds
 	var next:=sim.water_position+distance
-	if next.length()<350.:
-		sim.water_position=next
-	else:
-		activity.water_anchor-=next
-		coast_origin-=next
-		sim.water_position=Vector2.ZERO
+	var origin_shift:=Vector2.ZERO
+	if next.length()>=350.:
+		origin_shift=next
+		coast_origin-=origin_shift
+		departure_marks.water_origin-=origin_shift
+	sim.water_position=next-origin_shift
+	activity.advance_passage(elapsed_seconds,origin_shift,sim)
 	sim.depth_history_valid=false
 	bow_wash.reset()
 	wake_history.clear()
@@ -668,10 +677,9 @@ func _place_coast()->void:
 		if pilotage.size()==2:
 			from_port=Vector2(pilotage[0],pilotage[1])
 		elif conditions.has("true_lat") and conditions.has("true_lon"):
-			var north:float=conditions.true_lat-cast_off.lat
-			var east:=wrapf(float(conditions.true_lon)-float(cast_off.lon),-180.,180.)*cos(deg_to_rad(cast_off.lat))
-			from_port=Vector2(east,-north)*60.*1852.
-		coast_origin=sim.water_position-from_port+forward*125.-right*111.
+			from_port=departure_marks.from_falmouth(conditions.true_lat,conditions.true_lon)
+		departure_marks.water_origin=sim.water_position-from_port
+		coast_origin=departure_marks.water_origin+forward*125.-right*111.
 	var local:=coast_origin-sim.water_position
 	coast.position=Vector3(local.x,-.12,local.y)
 	coast.rotation.y=-bearing+(.45 if berth else 1.18)
@@ -699,6 +707,7 @@ func _show_camera_location(inside:bool)->void:
 	cabin.visible=inside
 	hull.visible=not inside
 	coast.visible=coastal and not inside
+	_update_departure_marks()
 	sea.visible=not inside
 	bow_wash.visible=not inside
 	activity.visible=not inside
@@ -761,11 +770,12 @@ func look_by(delta:Vector2)->void:
 
 func respond_to(id:String)->void:
 	match id:
+		"float": activity.release_fishing_float(sim)
 		"circle","heave_lights","hold_lights":
 			reaction=id
 			reaction_turn=0.
 			reaction_time=0.
-			activity.observe_maneuver(id,sim.heading)
+			activity.lights.observe_maneuver(id,sim.heading)
 		"board":
 			activity.set_activity("golondrina","",false,sim)
 			set_station("golondrina")
@@ -873,10 +883,13 @@ func _physics_process(delta:float)->void:
 	sky_mat.set_shader_parameter("clock",t)
 	var coast_delta:=coast_origin-sim.water_position
 	coast.position=Vector3(coast_delta.x,-.12,coast_delta.y)
-	departure_marks.follow_sea(sim, not view_inside and not conditions.get("departure_position", []).is_empty())
+	_update_departure_marks()
 	activity.advance(delta,hull,sim,sky_night)
 	bow_wash.tick(minf(delta,1./30.),sim,hull.transform,sky_night,str(conditions.get("event",""))=="moved_overnight")
 	_update_wake()
+
+func _update_departure_marks()->void:
+	departure_marks.follow_sea(sim, not view_inside and not home and str(conditions.get("ending","")).is_empty(),sea_mat)
 
 func _update_wake()->void:
 	if sim.held or sim.flat_ring or str(conditions.get("event",""))=="moved_overnight":

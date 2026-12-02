@@ -10,6 +10,9 @@ uniform vec3 sunlight : source_color=vec3(.98,.89,.74);
 uniform vec3 sun_dir=vec3(-.4,.47,-.78);
 uniform float wind_strength=1.;
 uniform float night=0.;
+uniform vec4 race_mark_centers=vec4(1e5);
+uniform vec2 race_mark_heights;
+uniform bool luminous_wake=false;
 uniform vec2 bow=vec2(0.,-1.);
 uniform float speed=0.;
 uniform float cloudiness=.36;
@@ -92,6 +95,26 @@ vec4 stern_wake(vec2 point) {
 	float stream = exp(-braid * braid / (.24 + travelled * .035));
 	float bubbles = (core * .53 + stream * .47) * (1. - smoothstep(9., 60., travelled));
 	return vec4(height * strength, slope * strength, min(1., breaker + bubbles) * strength);
+}
+
+// Reflected light from the rounded yellow buoy. The wave normals break the
+// reflection into small facets even where mobile rendering has no screen reflections.
+vec4 mark_reflection(vec3 surface, vec3 ray, vec2 footprint, float level) {
+	vec3 radii=vec3(.97,1.19,.97);
+	vec3 origin=(surface-vec3(footprint.x,level+.43,footprint.y))/radii;
+	vec3 d=ray/radii;
+	float a=dot(d,d), b=dot(origin,d);
+	float discriminant=b*b-a*(dot(origin,origin)-1.);
+	if(discriminant<=0.) return vec4(0.);
+	float t=(-b-sqrt(discriminant))/a;
+	if(t<.01 || t>18.) return vec4(0.);
+	vec3 hit=surface+ray*t;
+	float h=hit.y-level;
+	float shade=max(0.,dot(normalize((origin+t*d)/radii),sun_dir));
+	float band=smoothstep(.28,.33,h)*(1.-smoothstep(.43,.48,h));
+	vec3 paint=mix(vec3(.46,.28,.040),vec3(.061,.055,.036),band);
+	float mask=smoothstep(-.03,.11,h)*smoothstep(.0,.12,discriminant/a)*(1.-smoothstep(13.,18.,t));
+	return vec4(paint*(.36+.67*shade)*mix(1.,.07,night),mask*.80);
 }
 
 void vertex() {
@@ -180,6 +203,18 @@ void fragment() {
 		vec2 fitted = -face.xz / max(.00001, abs(face.y)) * sign(face.y);
 		slope = mix(slope, clamp(fitted, vec2(-1.7), vec2(1.7)) + facet * wind * .8, .74*smoothstep(.004, .065, hull_deflection));
 	}
+	float mark_contact=0.;
+	if (race_mark_centers.x < 1e4) {
+		vec2 inner=local-race_mark_centers.xy, outer=local-race_mark_centers.zw;
+		vec2 offset=dot(inner,inner)<dot(outer,outer) ? inner : outer;
+		float d2=dot(offset,offset);
+		if (d2<4.4) {
+			float r=sqrt(d2);
+			mark_contact=1.-smoothstep(.73,1.38,r);
+			float ripple=(1.-smoothstep(.90,2.05,r))*sin(16.*r-2.5*clock);
+			slope+=offset/max(.05,r)*(.048*ripple);
+		}
+	}
 	vec3 n=normalize(vec3(-slope.x,1.,-slope.y));
 	NORMAL=normalize((VIEW_MATRIX*vec4(n,0.)).xyz);
 
@@ -246,16 +281,34 @@ void fragment() {
 	// The thinnest sunlit lips scatter a little skylight back through the water.
 	float lip=smoothstep(.28,.78,crest_light)*(.22+.78*smoothstep(.03,.52,dot(n,sun_dir)))*(1.-lee*.65);
 	through+=vec3(.043,.053,.060)*lip*(1.-night*.88);
-	ALBEDO=mix(through,vec3(.70,.72,.69),foam);
+	ALBEDO=mix(through,vec3(.70,.72,.69),foam)*(1.-.34*mark_contact);
+	if (luminous_wake && night > .05) {
+		// Disturbed plankton lights up the same water that the passing hull aerates.
+		float stirred = max(wake_foam, impact_foam);
+		float sparks = smoothstep(.21, .34, detail + .023*sin(phase.w));
+		EMISSION = vec3(.045,.46,.40) * stirred * (.27 + 1.25*sparks) * smoothstep(.05,.86,night);
+	}
 	SPECULAR=mix(.357,.18,foam);
 	ROUGHNESS=mix(clamp(.086+.030*wind+.12*(1.-resolved)+.11*lee+.1*wake.w,.074,.325),.72,foam);
 	METALLIC=0.;
-	AO=clamp(1.-lee*.55-(1.-crest_light)*.12,.30,1.);
+	AO=clamp(1.-lee*.55-(1.-crest_light)*.12-.35*mark_contact,.30,1.);
 	AO_LIGHT_AFFECT=.73;
-	if (range_m<18.) {
-		vec3 outgoing=normalize(sea_pos-CAMERA_POSITION_WORLD);
-		vec4 hull_light=hull_reflection(sea_pos,reflect(outgoing,n),sun_dir,night);
-		RADIANCE=vec4(hull_light.rgb,hull_light.a*(1.-foam));
+	if (range_m<18. || race_mark_centers.x<1e4) {
+		vec3 reflected=reflect(normalize(sea_pos-CAMERA_POSITION_WORLD),n);
+		vec4 nearby=vec4(0.);
+		if (race_mark_centers.x<1e4) {
+			vec2 inner=local-race_mark_centers.xy, outer=local-race_mark_centers.zw;
+			bool closer_inner=dot(inner,inner)<dot(outer,outer);
+			if(min(dot(inner,inner),dot(outer,outer))<18.*18.) {
+				nearby=mark_reflection(sea_pos,reflected,closer_inner ? race_mark_centers.xy : race_mark_centers.zw,
+					closer_inner ? race_mark_heights.x : race_mark_heights.y);
+			}
+		}
+		if (range_m<18.) {
+			vec4 hull_light=hull_reflection(sea_pos,reflected,sun_dir,night);
+			if (hull_light.a>.001) nearby=hull_light;
+		}
+		RADIANCE=vec4(nearby.rgb,nearby.a*(1.-foam));
 	}
 	// Atmospheric extinction is evaluated in metres, independent of screen depth.
 	float haze=1.-exp(-range_m/max(36.,fog_distance));
