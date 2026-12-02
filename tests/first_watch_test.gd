@@ -33,6 +33,52 @@ func click(id:String, attribute: StringName=&"nav_id") -> bool:
 func act(id:String) -> bool:
 	return await click(id,&"action_id")
 
+func pointer_button(at: Vector2, pressed: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.position = at
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = pressed
+	root.push_input(event, true)
+
+func pointer_drag(from: Vector2, to: Vector2) -> void:
+	var event := InputEventMouseMotion.new()
+	event.position = to
+	event.relative = to - from
+	event.button_mask = MOUSE_BUTTON_MASK_LEFT
+	root.push_input(event, true)
+
+func choose_debug_weather() -> void:
+	var option := find_key("debug_option_Following gale")
+	var start_row := find_key("debug_option_Fresh trades")
+	var list: ScrollContainer = ui.scroll
+	if option == null or start_row == null or list == null:
+		check(false, "Weather list and swipe targets are present")
+		return
+	var area := list.get_global_rect()
+	var start := start_row.get_global_rect().get_center()
+	check(area.has_point(start) and not area.has_point(option.get_global_rect().get_center()),
+		"The swipe starts on a weather row and Following gale starts below the fold")
+	var emulated_touch := Input.emulate_touch_from_mouse
+	Input.emulate_touch_from_mouse = true
+	var end := Vector2(start.x, area.position.y + 16)
+	pointer_button(start, true)
+	pointer_drag(start, end)
+	pointer_button(end, false)
+	await process_frame
+	if ui.scroll == list:
+		check(list.scroll_vertical > 0, "Swiping from a weather button scrolls its list")
+		var target := option.get_global_rect().get_center()
+		if area.has_point(target):
+			pointer_button(target, true)
+			pointer_drag(target, target + Vector2(0, 2))
+			pointer_button(target + Vector2(0, 2), false)
+		else:
+			check(false, "Scrolling brings Following gale into view")
+	else:
+		check(false, "Swiping does not activate a weather button")
+	Input.emulate_touch_from_mouse = emulated_touch
+	await process_frame
+
 func check_hud() -> void:
 	for id in ["menu","sheet","papers","stations","watch"]:
 		var key:=find_key(id)
@@ -187,7 +233,7 @@ func run() -> void:
 	await click("menu")
 	await click("debug")
 	await click("debug_weather")
-	await click("debug_option_Following gale")
+	await choose_debug_weather()
 	check(game.state.weather=="Following gale" and is_equal_approx(game.world.sim.target_wind,35.),"Debug weather reached the live sea")
 	await click("menu")
 	await click("debug")

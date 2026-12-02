@@ -101,6 +101,8 @@ static func label(parent: Control, words: String, px: int = 18, color: Color = P
 static func button(parent: Control, words: String, cb: Callable, primary := false, paper := false) -> Button:
 	var b := Button.new()
 	b.text = words
+	# Let the menu's ScrollContainer begin a swipe from a button.
+	b.mouse_filter = Control.MOUSE_FILTER_PASS
 	b.custom_minimum_size = Vector2(0, 46)
 	b.add_theme_font_override("font", HEAD)
 	b.add_theme_font_size_override("font_size", 22)

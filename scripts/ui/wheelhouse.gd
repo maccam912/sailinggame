@@ -377,6 +377,7 @@ func _shell(title_words:String, index:String, paper:bool, wide:=false) -> void:
 	_index_stripe(card,24,96,54,accent,3.)
 	scroll=ScrollContainer.new()
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.scroll_deadzone=12
 	card.add_child(scroll)
 	S.inset(scroll,24,112,19,17)
 	content=S.vbox(scroll,9)
