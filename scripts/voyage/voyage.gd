@@ -1,12 +1,13 @@
 extends Node
 
 signal changed
+signal saving
 
 const SeaBook = preload("res://scripts/voyage/almanac.gd")
 const Sights = preload("res://scripts/voyage/sights.gd")
 const PHASE_HOURS := [6.0, 8.0, 12.0, 15.0, 18.0, 20.5, 22.0]
 const STATIONS := ["helm","helm","chart","deck","radio","log","bunk"]
-const OBJECTIVES := ["Read the morning watch","Balance the sails","Mark your position","Make the deck rounds","Listen to the fleet","Write the day's log","Wind the kitchen timer"]
+const OBJECTIVES := ["Morning glass","Sails and self-steering","Noon sight","Working gear","Fleet radio schedule","Evening log","Night watches"]
 const TIPS := [
 	"At the helm, read the horizon and the barometer. The glass tells you whether weather is building.",
 	"The sheet is the rope that sets the sail's angle. Trim until the cloth fills, then let the wind vane steer.",
@@ -17,7 +18,7 @@ const TIPS := [
 	"The vane can hold the course through twenty-minute naps. Heaving-to slows the boat and buys a longer rest."
 ]
 const WATCH_NAMES := ["Dawn watch","Morning watch","Noon sight","Afternoon watch","Fleet schedule","Evening log","Night watch"]
-const FULL_DAY_SECONDS := 300.0
+const DepartureMarks := preload("res://scripts/sea/departure_marks.gd")
 const ROUND_PARTS := {"gland":"shaft seal","halyard":"halyard","headstay":"bow shackle"}
 var save_path := "user://slack_water_v1.json"
 var s:Dictionary = {}
@@ -53,6 +54,7 @@ func new_game(skipper:String="kit") -> bool:
 		"day":day,"hour":6.0,"phase":0,"weather":"","region_i":0,"wind_knots":13.0,"wind_dir":280.0,
 		"course":223.0,"trim":0.52,"reef":false,"vane":false,"sheet_to_tiller":false,"engine":false,"motored":false,
 		"fuel":160.0,"rest":88.0,"warmth":83.0,"stores":92.0,"wear":6.0,"spares":12,"battery":93.0,
+		"departure_stage":0,"departure_position":[0.0,0.0],
 		"pace":"steady","nm":0.0,"run":0.0,"along":0.0,"cross":0.0,"leeway":0.0,"dr_error":1.1,"sight_error":1.0,
 		"true_lat":50.15,"true_lon":-5.05,"dr_lat":50.15,"dr_lon":-5.05,"fix_lat":50.15,"fix_lon":-5.05,
 		"track":[{"day":day,"lat":50.15,"lon":-5.05,"kind":"departure"}],"marks":[],"journal":[],"notebook":[],
@@ -83,6 +85,10 @@ func resume_game() -> bool:
 	# JSON has a single numeric type. Restore discrete fields before using calendar modulo or indices.
 	for field in ["day","phase","region_i","spares","seed","last_fix_day","float_day","last_workday"]:
 		s[field]=int(s[field])
+	# Older logs have no local pilotage track. Offer the marks only at cast-off.
+	if not s.has("departure_position"):
+		s.departure_position=[0.0,0.0] if s.nm<0.05 and s.day==(10 if s.skipper=="ines" else 1) else []
+		s.departure_stage=0
 	archive = data.get("archive",{})
 	_reset_timers()
 	changed.emit()
@@ -98,6 +104,7 @@ func _reset_timers() -> void:
 func save_game() -> bool:
 	if s.is_empty():
 		return false
+	saving.emit()
 	var temporary := save_path+".new"
 	var f := FileAccess.open(temporary,FileAccess.WRITE)
 	if f==null:
@@ -180,6 +187,7 @@ func _deal_day() -> void:
 	s.balanced=bool(s.vane)
 	s.run=0.0
 	s.encounter=""
+	s.sighting={}
 	s.event=""
 	s.event_due=""
 	s.lights=false
@@ -296,8 +304,8 @@ func _trigger_event(override_id: String="") -> void:
 	if id=="moved_overnight":
 		s.along+=40.0
 		var p:=_travel(s.true_lat,s.true_lon,s.course,40.0)
-		s.true_lat=p.x
-		s.true_lon=p.y
+		s.true_lat=p[0]
+		s.true_lon=p[1]
 		s.target_fix={"day":s.day,"hour":6.0,"true_lat":s.true_lat,"true_lon":s.true_lon,"lat":s.true_lat,"lon":s.true_lon,"dr_lat":s.dr_lat,"dr_lon":s.dr_lon}
 		s.dr_error+=40.0
 		_lead("discrepancy")
@@ -334,6 +342,7 @@ func debug_apply(category:String,id:String) -> bool:
 		"encounter":
 			if id!="clear" and not SeaBook.ENCOUNTERS.has(id):return false
 			s.encounter="" if id=="clear" else id
+			s.sighting={}
 		"breakdown":
 			if not SeaBook.REPAIRS.has(id):return false
 			_add_breakdown(id)
@@ -418,14 +427,12 @@ func _steer_gain() -> float:
 
 func watch(seconds:float, telemetry:Dictionary={}) -> void:
 	if s.is_empty() or seconds<=0.0 or s.ending!="": return
-	var elapsed := minf(seconds,1.0)
-	checkpoint_seconds+=elapsed
-	notify_seconds+=elapsed
+	checkpoint_seconds+=seconds
+	notify_seconds+=seconds
 	if not busy:
-		var hours := elapsed*24.0/(165.0 if s.skipper=="ines" else FULL_DAY_SECONDS)
-		# Accumulate sub-minute motion to avoid recalculating the coastal passage every render frame.
-		pending_hours+=hours
-		if pending_hours>=0.035:
+		# The log and the water under the hull share a real-time clock.
+		pending_hours+=seconds/3600.0
+		if pending_hours>=1.0/3600.0:
 			_advance(pending_hours,telemetry,false)
 			pending_hours=0.0
 	if notify_seconds>=2.0:
@@ -435,13 +442,13 @@ func watch(seconds:float, telemetry:Dictionary={}) -> void:
 		checkpoint_seconds=0.0
 		save_game()
 
-func _travel(lat:float,lon:float,heading:float,nm:float) -> Vector2:
+func _travel(lat:float,lon:float,heading:float,nm:float) -> PackedFloat64Array:
 	var angular:=deg_to_rad(nm/60.0)
 	var course:=deg_to_rad(heading)
 	var phi:=deg_to_rad(lat)
 	var next_phi:=asin(clampf(sin(phi)*cos(angular)+cos(phi)*sin(angular)*cos(course),-1,1))
 	var dlon:=atan2(sin(course)*sin(angular)*cos(phi),cos(angular)-sin(phi)*sin(next_phi))
-	return Vector2(rad_to_deg(next_phi),wrapf(lon+rad_to_deg(dlon),-180,180))
+	return PackedFloat64Array([rad_to_deg(next_phi),wrapf(lon+rad_to_deg(dlon),-180,180)])
 
 func _sail(hours:float,telemetry:Dictionary) -> void:
 	if hours<=0.0: return
@@ -481,14 +488,12 @@ func _sail(hours:float,telemetry:Dictionary) -> void:
 	s.leeway+=hours*(0.19 if _roll(7)%2==0 else -0.17)
 	s.dr_error+=hours*(0.11+(1.0-s.steering_factor)*0.2)
 	var sailed:=_travel(s.true_lat,s.true_lon,track_heading,track_miles)
-	var drift:=_travel(sailed.x,sailed.y,old_bearing+90.0 if _roll(7)%2==0 else old_bearing-90.0,hours*0.18)
-	s.true_lat=drift.x
-	s.true_lon=drift.y
+	var drift:=_travel(sailed[0],sailed[1],old_bearing+90.0 if _roll(7)%2==0 else old_bearing-90.0,hours*0.18)
+	s.true_lat=drift[0]
+	s.true_lon=drift[1]
 	var estimated:=_travel(s.dr_lat,s.dr_lon,heading,miles)
-	s.dr_lat=estimated.x
-	s.dr_lon=estimated.y
-	if s.vane:
-		s.course=fposmod(s.course+rad_to_deg(angle_difference(deg_to_rad(old_bearing),deg_to_rad(_bearing()))),360)
+	s.dr_lat=estimated[0]
+	s.dr_lon=estimated[1]
 	var exertion := 0.45 if s.vane else 0.78
 	if s.stores<20.0: exertion+=0.27
 	if s.warmth<24.0: exertion+=0.18
@@ -502,7 +507,7 @@ func _sail(hours:float,telemetry:Dictionary) -> void:
 	s.battery=clampf(s.battery+hours*0.16*s.battery_factor,0.0,100.0)
 
 func _advance(hours:float,telemetry:Dictionary={},keep_watch:bool=false) -> void:
-	while hours>0.00001 and s.ending=="":
+	while hours>0.0 and s.ending=="":
 		var to_midnight := 24.0-float(s.hour)
 		var step := minf(hours,to_midnight)
 		if s.event_due!="" and s.event_hour>s.hour+0.00001:
@@ -517,7 +522,7 @@ func _advance(hours:float,telemetry:Dictionary={},keep_watch:bool=false) -> void
 			s.lights=false
 		if not handling_load and s.event_due!="" and s.hour>=s.event_hour:
 			_trigger_event()
-		if s.hour>=23.99999:
+		if s.hour>=24.0:
 			if s.ending!="": break
 			_finish_day()
 		elif not keep_watch:
@@ -531,27 +536,71 @@ func _finish_day() -> void:
 	if not s.today_fix:
 		s.track.append({"day":s.day,"lat":s.dr_lat,"lon":s.dr_lon,"kind":"dr"})
 	if not s.worked.has("log"):
-		s.journal.append({"day":s.day,"text":"The log was left open. %.0f nautical miles on the counter."%s.run})
+		s.journal.append({"day":s.day,"text":"Day’s run, %.1f nautical miles by the speed log."%s.run})
 	if SeaBook.RADIO_BEATS.has(int(s.day)) or (s.skipper=="ines" and int(s.day)==80):
 		s.report_history.append({"day":s.day,"text":s.radio_msg,"copied":s.worked.has("tune")})
+	s.departure_position=[]
 	s.day_run=s.run
 	s.day+=1
 	s.hour=0.0
 	_deal_day()
 	_fleet_key=""
 
-func _complete(index:int) -> void:
-	if int(s.phase)!=index: return
-	if index<6:
-		var next := float(PHASE_HOURS[index+1])
-		s.phase=index+1
-		_advance(maxf(0.0,next-s.hour),{},true)
-	# Bunk actions explicitly cover the remainder of the night.
+func observe_departure(position:Vector2) -> String:
+	if s.departure_position.is_empty(): return ""
+	var previous:=Vector2(s.departure_position[0],s.departure_position[1])
+	s.departure_position=[position.x,position.y]
+	if position.length()>350.0:
+		s.departure_position=[]
+		return ""
+	var stage:=int(s.departure_stage)
+	if stage>=DepartureMarks.OFFSETS.size(): return ""
+	var mark:=DepartureMarks.anchor(stage)
+	var leg_start:=DepartureMarks.anchor(stage-1) if stage>0 else Vector2.ZERO
+	var inbound:=leg_start.direction_to(mark)
+	var before:=(previous-mark).dot(inbound)
+	var after:=(position-mark).dot(inbound)
+	if before>=0. or after<0.: return ""
+	var crossing:=previous.lerp(position,-before/(after-before))
+	if crossing.distance_to(mark)>DepartureMarks.PASS_RADIUS: return ""
+	s.departure_stage=stage+1
+	var note:="Inner mark abeam. Alter course for the outer mark."
+	if stage==DepartureMarks.OFFSETS.size()-1:
+		note="Outer mark abeam. Falmouth falls astern."
+		s.journal.append({"day":s.day,"text":note})
+	save_game()
+	return note
+
+func next_watch_hour() -> float:
+	if s.hour<6.: return 6.
+	for boundary:float in PHASE_HOURS:
+		if boundary>s.hour: return boundary
+	return 24.
+
+func _stand_watch(until_dawn:bool) -> String:
+	var target:=30.0 if until_dawn else next_watch_hour()
+	var miles_before:float=s.nm
+	var problems_before:int=s.problems.size()
+	var leads_before:int=s.lead_queue.size()
+	var remaining:float=target-s.hour
+	while remaining>0.0 and s.ending=="":
+		var step:=minf(remaining,24.0-s.hour)
+		var due:bool=s.event_due!="" and s.event_hour>=s.hour and s.event_hour<=s.hour+step
+		if due: step=s.event_hour-s.hour
+		_advance(step)
+		remaining-=step
+		if due or s.problems.size()>problems_before or s.lead_queue.size()>leads_before: break
+	var report:="Day %d, %02d:%02d. Sailed %.1f nm."%[s.day,int(s.hour),int(fposmod(s.hour,1.0)*60),s.nm-miles_before]
+	if s.problems.size()>problems_before:
+		report+=" "+str(SeaBook.REPAIRS[s.problems.back()][0])+"."
+	if s.lead_queue.size()>leads_before:
+		report+=" "+_lead_title(s.lead_queue.back())+"."
+	return report
 
 func _night(long_sleep:bool) -> void:
 	var old_day:int=s.day
 	var start_hour:float=s.hour
-	var hours := 30.0-start_hour
+	var hours := (6.0 if start_hour<6.0 else 30.0)-start_hour
 	if long_sleep:
 		var held_vane:bool=s.vane
 		var held_engine:bool=s.engine
@@ -560,13 +609,13 @@ func _night(long_sleep:bool) -> void:
 		_advance(hours,{"speed_knots":0.8,"heading":s.course},true)
 		s.vane=held_vane
 		s.engine=held_engine and not s.prop_lost and s.fuel>0.0
-		s.rest=minf(100.0,s.rest+38.0)
-		s.warmth=minf(100.0,s.warmth+15.0)
+		s.rest=minf(100.0,s.rest+38.0*minf(1.,hours/8.))
+		s.warmth=minf(100.0,s.warmth+15.0*minf(1.,hours/8.))
 		s.fatigue=""
 	else:
 		_advance(hours,{},true)
-		s.rest=minf(100.0,s.rest+(21.0 if s.vane else 13.0)*(0.70 if s.stores<20 else 1.0))
-		s.warmth=minf(100.0,s.warmth+6.0)
+		s.rest=minf(100.0,s.rest+(21.0 if s.vane else 13.0)*(0.70 if s.stores<20 else 1.0)*minf(1.,hours/8.))
+		s.warmth=minf(100.0,s.warmth+6.0*minf(1.,hours/8.))
 	if old_day!=int(s.day):
 		s.phase=0
 	s.night_mode="heave" if long_sleep else "nap"
@@ -640,14 +689,19 @@ func status() -> Dictionary:
 	d.next_station=STATIONS[phase]
 	d.objective=OBJECTIVES[phase]
 	d.hint=TIPS[phase]
+	if s.hour<6.:
+		d.watch=WATCH_NAMES[6]
+		d.next_station=STATIONS[6]
+		d.objective=OBJECTIVES[6]
+		d.hint=TIPS[6]
 	if phase==1 and s.worked.has("trim"):
-		d.objective="Set the wind vane"
+		d.objective="Self-steering"
 		d.hint="Turn the vane dial to the course you want. The little paddle keeps the boat pointed there while you work."
 	if phase==3 and not s.problems.is_empty():
 		d.objective=SeaBook.REPAIRS[s.problems[0]][0]
 		d.hint=SeaBook.REPAIRS[s.problems[0]][1]
 	if phase==4 and s.worked.has("tune"):
-		d.objective="Answer the evening call"
+		d.objective="Evening roll call"
 		d.hint="Share what you heard, hold it back, or sign off. The other boats remember."
 	d.story=_story_id()
 	d.story_title=_lead_title(d.story)
@@ -656,7 +710,7 @@ func status() -> Dictionary:
 	d.recommended_course=_bearing()
 	d.pressure=int(SeaBook.WEATHER[s.weather][1])
 	d.forecast=SeaBook.WEATHER[s.weather][2]
-	d.can_fast_forward=_can_fast_forward()
+	d.next_watch_time="%02d:%02d" % [int(next_watch_hour())%24,roundi(fposmod(next_watch_hour(),1.)*60.)]
 	d.noon_altitude=Sights.working(s,"sight").observed_altitude
 	d.sun_altitude=Sights.working(s,"current").observed_altitude
 	d.cold_hands=s.warmth<24.0
@@ -767,7 +821,7 @@ func panel(station:String) -> Dictionary:
 			if s.event=="wrong_calm" and not s.worked.has("calm"):
 				if not s.engine and not s.prop_lost and s.fuel>0.0: actions.append(_a("motor_calm","Motor out of the calm","Start the diesel and see whether the boat will make way."))
 				actions.append(_a("wait_calm","Wait under sail","Leave the diesel silent. Watch the moving swell beyond the still air."))
-			if phase==0: actions.append(_a("check","Read the morning watch","Look along the horizon and tap the glass."))
+			if phase==0 and s.hour>=6. and not s.worked.has("check"): actions.append(_a("check","Read the morning watch","Look along the horizon and tap the glass."))
 			if s.wind_knots>=23 and not s.reef:
 				actions.append(_a("reef","Shorten sail","Pull the first reef down to keep the boat on her feet.","reef"))
 			if phase==1 and not s.worked.has("trim"):
@@ -789,7 +843,7 @@ func panel(station:String) -> Dictionary:
 		"chart":
 			title="Chart table"
 			body="Dead reckoning %s\nEstimated uncertainty %.1f nm · Last fix day %d."%[SeaBook.coordinate(s.dr_lat,s.dr_lon),s.dr_error,s.last_fix_day]
-			if phase==2 or (s.hour>=11 and s.hour<14 and not s.today_fix):
+			if not s.today_fix and (phase==2 or (s.hour>=11 and s.hour<14)):
 				if s.weather!="Sea fog" and absf(s.hour-12.0)<=0.35:
 					actions.append(_a("sight","Take the noon sight","Touch the sun to the horizon and plot the latitude.","sight"))
 				if s.weather!="Sea fog" and s.hour>12.35:
@@ -815,8 +869,8 @@ func panel(station:String) -> Dictionary:
 				body="%s. %s  %d spare kits aboard." % [repair[0],repair[1],s.spares]
 				if s.spares>0: actions.append(_a("spare",repair[2],"Use one kit from the spares locker.","repair"))
 				actions.append(_a("bodge",repair[3],"Use what is already aboard. The change stays with the boat.","repair"))
-			if phase==3:
-				actions.append(_a("rounds","Make the deck rounds","Pump the bilge, check the halyard and secure the bow shackle."))
+			if phase==3 and not s.worked.has("rounds"):
+				actions.append(_a("rounds","Inspect the working gear","Check the fitting most exposed on this watch."))
 			if (_rain() or s.stores<45) and not s.worked.has("provision"): actions.append(_a("provision", "Catch rainwater" if _rain() else "Set a fishing line","Top up provisions for the coming days."))
 			if s.encounter=="float" and not s.float_dropped: actions.append(_a("float","Mark and release the float","Scratch your sail number in the paint, then drop it astern."))
 			if s.encounter!="": body+="\n"+SeaBook.ENCOUNTERS[s.encounter][1]
@@ -825,7 +879,7 @@ func panel(station:String) -> Dictionary:
 			title="HF radio"
 			body="Evening fleet schedule at 18:00. Moira reads from the shore beacon list. Transmit battery %d%%."%roundi(s.battery)
 			if s.hour>=17.5 and not s.worked.has("tune"):
-				actions.append(_a("tune","Tune the evening schedule","Follow the needle up through the static.","radio"))
+				actions.append(_a("tune","Tune the evening schedule","Find Moira’s roll call on the receiver.","radio"))
 			if s.worked.has("tune"):
 				body=s.radio_msg
 				if not s.family.is_empty(): body+="\n"+s.family
@@ -840,8 +894,8 @@ func panel(station:String) -> Dictionary:
 			if s.event=="radio_pulse": body+="\nThe amber signal needle rises and falls, even between voices."
 		"log":
 			title="Passage log"
-			body="%s · Day %d · %.1f nm since dawn. %s"%[SeaBook.date_for(s.day),s.day,s.run,s.log_note]
-			if phase==5:
+			body="%s · Day %d · %.1f nm on the day’s run. %s"%[SeaBook.date_for(s.day),s.day,s.run,s.log_note]
+			if phase==5 and not s.worked.has("log"):
 				actions.append(_a("log_figures","Enter the day's figures","Copy the miles, glass and sail plan into the log."))
 				actions.append(_a("log_personal","Write a personal line",SeaBook.DAY_LOG[(int(s.day)-1)%SeaBook.DAY_LOG.size()]))
 				if not s.notebook.is_empty(): actions.append(_a("log_evidence","Copy a notebook observation","Put what happened in the ship's permanent record."))
@@ -849,9 +903,9 @@ func panel(station:String) -> Dictionary:
 		"bunk":
 			title="The lee bunk"
 			body="Sleep %d%% · Warmth %d%% · Stores %d%%. Lash the lee cloth before you turn in."%[s.rest,s.warmth,s.stores]
-			if phase==6:
-				actions.append(_a("nap","Set twenty-minute watches","Make a series of short naps to dawn. The boat keeps sailing.","timer"))
-				actions.append(_a("heave","Heave-to for a long sleep","Slow the boat, dry out, and pay back sleep debt.","timer"))
+			if phase==6 or s.hour<6.:
+				actions.append(_a("nap","Set twenty-minute watches","Make a series of short naps to dawn. The boat keeps sailing."))
+				actions.append(_a("heave","Heave-to for a long sleep","Slow the boat, dry out, and pay back sleep debt."))
 			if not s.worked.has("meal"):
 				actions.append(_a("meal","Make a hot meal","Spend one portion to warm up and recover strength."))
 			if not s.worked.has("dry"): actions.append(_a("dry","Change into dry clothes","Hang the wet things over the cabin rail."))
@@ -885,12 +939,11 @@ func panel(station:String) -> Dictionary:
 	if station=="bunk" and s.stores<20.0: body+="\nShort rations make for thin sleep. A rain catcher or fishing line will help."
 	if station=="radio" and s.worked.has("tune") and not s.report_history.is_empty() and not s.worked.has("bulletin"):
 		actions.append(_a("bulletin","Copy the last shore bulletin","Read the last race report, including a schedule you missed."))
-	if station=="helm" and _can_fast_forward():
-		actions.append(_a("fast_forward","Stand an uneventful watch","Let the vane steer until the next scheduled watch or a change at sea."))
+	if station=="helm":
+		actions.append(_a("fast_forward","Stand to the next watch","Sail ahead on this course. An event at sea can bring you back to the cockpit early."))
+		if s.hour>=6.:
+			actions.append(_a("sail_to_dawn","Keep sailing until dawn","Carry this course through the night. A sighting or new trouble interrupts the watch."))
 	return _p(title,body,actions)
-
-func _can_fast_forward() -> bool:
-	return bool(s.balanced) and s.problems.is_empty() and s.event=="" and int(s.phase)<6 and s.ending==""
 
 func _rain() -> bool:
 	return s.weather in ["Trade showers","Drizzle","Rain squalls","Sun showers","Passing front","Cold front"]
@@ -905,7 +958,7 @@ func _available(id:String) -> bool:
 			if a.id==id: return true
 	return false
 
-func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
+func act(id:String, quality:float=1.0, deck_checks:Dictionary={}, persist:bool=true) -> String:
 	if s.is_empty() or not _available(id): return ""
 	var q := clampf(quality,0.0,1.0)
 	if id in ["spare","bodge","reef","unreef"] and s.warmth<24.0:
@@ -917,19 +970,15 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 		handling_load=false
 	var msg := ""
 	match id:
-		"fast_forward":
-			var target := float(PHASE_HOURS[mini(6,int(s.phase)+1)])
-			if s.event_due!="" and s.event_hour>s.hour: target=minf(target,s.event_hour)
-			_advance(maxf(0.01,target-s.hour))
-			msg="The wind vane holds course. "+WATCH_NAMES[int(s.phase)]+"."
+		"fast_forward","sail_to_dawn":
+			msg=_stand_watch(id=="sail_to_dawn")
 		"check":
 			s.worked.check=true
 			msg="The glass reads %d hPa. %s"%[SeaBook.WEATHER[s.weather][1],SeaBook.WEATHER[s.weather][2]]
-			_complete(0)
 		"trim","retune":
 			s.trim=clampf(_ideal_trim()+(1.0-q)*0.22,0,1)
 			s.worked.trim=true
-			msg="The luff stops fluttering. Set the wind vane to hold this course." if s.phase==1 else "The mainsail fills from luff to leech."
+			msg="Mainsheet made fast."
 		"vane","engage_vane","balance":
 			if id=="balance":
 				s.course=_bearing()
@@ -940,7 +989,6 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 			s.sheet_to_tiller=s.vane_lost
 			s.balanced=absf(s.trim-_ideal_trim())<=0.24 and (s.wind_knots<23 or s.reef)
 			msg="Sheet-to-tiller lines hold the heading." if s.vane_lost else "The vane holds %03d°. The boat will sail herself through the next watch."%roundi(s.course)
-			_complete(1)
 		"reef","unreef":
 			s.reef=id=="reef"
 			msg="The first reef is tied. A little less cloth, much less strain." if s.reef else "The sail is drawing at its full height again."
@@ -972,7 +1020,6 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 		"sight","afternoon","stars","recheck","rework":
 			msg=_take_fix(id,q)
 			if id=="rework": _remove_lead("discrepancy")
-			if id in ["sight","afternoon"]: _complete(2)
 		"wait_stars":
 			var twilight:=Sights.twilight_hour(s,s.hour>=12)
 			_advance(maxf(0.0,twilight-s.hour))
@@ -986,7 +1033,6 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 			s.track.append({"day":s.day,"lat":s.dr_lat,"lon":s.dr_lon,"kind":"dr"})
 			s.today_fix=true
 			msg="A dotted cross for dead reckoning. Allow %.1f nautical miles either way."%s.dr_error
-			_complete(2)
 		"gps_cover":
 			s.worked.gps_cover=true
 			msg="The paper seal is intact. Opening it declares retirement from the race. The voyage may continue."
@@ -1000,12 +1046,12 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 			msg="Seal broken. The receiver reads %s. Moira logs your retirement."%SeaBook.coordinate(s.true_lat,s.true_lon)
 		"spare","bodge":
 			msg=_repair(id=="spare",q)
-			_complete(3)
 		"rounds":
 			s.worked.rounds=true
 			var missed:=PackedStringArray()
 			var total:=0.
 			for part:String in ROUND_PARTS:
+				if not deck_checks.is_empty() and not deck_checks.has(part): continue
 				var score:=clampf(float(deck_checks.get(part,q)),0.,1.)
 				total+=score
 				var risk:=clampf(float(s.deck_risk.get(part,0.))+(0.72-score)*30.,0.,58.)
@@ -1013,14 +1059,13 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 				if score<.72:missed.append(ROUND_PARTS[part])
 			s.wear=maxf(0.0,s.wear-2.3*total/ROUND_PARTS.size())
 			if missed.is_empty():
-				msg="Bilge pumped and working lines checked."
+				msg="Deck inspection entered in the log."
 			elif missed.size()==1:
 				msg="Give the %s another look on the next watch."%missed[0]
 			else:
 				msg="Give these fittings another look on the next watch.\n"+", ".join(missed).capitalize()+"."
 			if s.problems.size()>0: msg+=" The %s still needs attention."%str(SeaBook.REPAIRS[s.problems[0]][0]).to_lower()
 			if s.encounter!="": msg+=" "+SeaBook.ENCOUNTERS[s.encounter][1]
-			_complete(3)
 		"provision":
 			s.worked.provision=true
 			s.stores=minf(100.0,s.stores+(6.0 if _rain() else 3.0))
@@ -1059,7 +1104,6 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 			else: msg="The transmit light goes dark. Moira turns to the next boat."
 			s.radio_reply=msg
 			s.battery=maxf(0.0,s.battery-(0.3 if id=="silent" else 1.3))
-			_complete(4)
 		"plot":
 			s.worked.plot=true
 			var list := _fleet()
@@ -1081,7 +1125,6 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 			s.log_note=entry
 			s.journal.append({"day":s.day,"text":entry})
 			msg="Entered in the log. "+entry
-			_complete(5)
 		"nap","heave":
 			_night(id=="heave")
 			msg="Morning, day %d. %s"%[s.day,SeaBook.WEATHER[s.weather][2]]
@@ -1108,7 +1151,7 @@ func act(id:String, quality:float=1.0, deck_checks:Dictionary={}) -> String:
 	if s.event_due!="" and s.hour>=s.event_hour and s.ending=="": _trigger_event()
 	s.last_message=msg
 	_fleet_key=""
-	save_game()
+	if persist: save_game()
 	changed.emit()
 	return msg
 

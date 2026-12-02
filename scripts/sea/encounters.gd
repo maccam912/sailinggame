@@ -3,12 +3,17 @@ extends Node3D
 const Deck:=preload("res://scripts/sea/deck.gd")
 const Sailing:=preload("res://scripts/sea/sailing.gd")
 const CUTTER:=preload("res://assets/models/meridian.glb")
+const Driftwood:=preload("res://scripts/sea/driftwood.gd")
 const BEACON:=preload("res://shaders/sea/beacon.gdshader")
+const WATER_SIGHTINGS:=["tree","float","float_returned","container","ice","sail","ship"]
 var ordinary:=Node3D.new()
 var lights:=Node3D.new()
 var kind:=""
 var event_id:=""
-var bearing:=0.
+var light_bearing:=0.
+var spawn_heading:=0.
+var water_anchor:=Vector2.ZERO
+var water_velocity:=Vector2.ZERO
 var age:=0.
 var other_boat:Node3D
 var base_position:=Vector3.ZERO
@@ -31,17 +36,18 @@ func build()->void:
 		var beacon:=Deck.instance(lights,quad,Vector3(i*2.7,i*.27,0),glow)
 		beacon.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-func set_activity(next:String,event:String,illuminated:bool,heading:float)->void:
+func set_activity(next:String,event:String,illuminated:bool,sim:Sailing)->void:
 	expected_lights=illuminated
 	lights.visible=illuminated or maneuver!=""
 	if next!=kind or event!=event_id:
-		bearing=deg_to_rad(heading)
-	if event_id!=event:age=0.
+		light_bearing=deg_to_rad(sim.heading)
 	event_id=event
 	for i in lights.get_child_count():
 		lights.get_child(i).visible=i==0 or event in ["pacing_lights","sky_ring","held_level","waiting_lights","last_calm"]
 	if kind==next:return
 	kind=next
+	spawn_heading=deg_to_rad(sim.heading)
+	water_velocity=Vector2.ZERO
 	age=0.
 	other_boat=null
 	for node in ordinary.get_children():
@@ -86,10 +92,8 @@ func set_activity(next:String,event:String,illuminated:bool,heading:float)->void
 				ordinary_parts.append(speck)
 			base_position=Vector3(0,0,4.46)
 		"tree":
-			Deck.rod(ordinary,Vector3(-2.7,.25,0),Vector3(2.38,.10,.3),.28,dark,.13)
-			for n in range(6):
-				Deck.rod(ordinary,Vector3(-2.63,.22,0),Vector3(-3.02-n*.04,sin(n)*.47+.26,cos(n)*.76),.093,dark,.022)
-			base_position=Vector3(6,0,-17)
+			ordinary.add_child(Driftwood.new().build())
+			base_position=Vector3(6.8,-.035,-34.)
 		"container":
 			var rust:=Deck.material(Color("#785346"),.32,.8)
 			Deck.box(ordinary,Vector3.ZERO,Vector3(2.4,2.3,6.0),rust)
@@ -132,8 +136,37 @@ func set_activity(next:String,event:String,illuminated:bool,heading:float)->void
 				var light:=Deck.material(data[1])
 				light.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 				Deck.oval(ordinary,data[0],Vector3.ONE*1.22,light)
-			ordinary.rotation.y=1.27
 			base_position=Vector3(-104,0,-276)
+
+	var offset:=base_position.rotated(Vector3.UP,-spawn_heading)
+	ordinary.position=offset
+	water_anchor=sim.water_position+Vector2(offset.x,offset.z)
+	if kind in WATER_SIGHTINGS:
+		_set_water_course()
+		_place_on_water(sim)
+
+func _set_water_course()->void:
+	if kind not in ["sail","ship"]:return
+	var yaw:=-spawn_heading-(1.27 if kind=="ship" else .32)
+	if kind=="ship":ordinary.rotation.y=yaw
+	else:other_boat.rotation.y=yaw
+	var bow:=Vector3.FORWARD.rotated(Vector3.UP,yaw)
+	water_velocity=Vector2(bow.x,bow.z)*(4.6 if kind=="ship" else 1.8)
+
+func capture_sighting(sim:Sailing)->Dictionary:
+	if kind not in WATER_SIGHTINGS:return {}
+	var relative:=water_anchor+water_velocity*age-sim.water_position
+	return {"kind":kind,"east":relative.x,"south":relative.y,"heading_rad":spawn_heading}
+
+func restore_sighting(saved:Dictionary,sim:Sailing)->void:
+	if kind not in WATER_SIGHTINGS or saved.get("kind","")!=kind:return
+	for key in ["east","south","heading_rad"]:
+		if typeof(saved.get(key)) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(saved[key])):return
+	spawn_heading=float(saved.heading_rad)
+	age=0.
+	water_anchor=sim.water_position+Vector2(saved.east,saved.south)
+	_set_water_course()
+	_place_on_water(sim)
 
 func _fish(parent:Node3D,bone:Material,ink:Material)->void:
 	Deck.oval(parent,Vector3.ZERO,Vector3(.11,.08,.30),bone)
@@ -165,25 +198,24 @@ func advance(dt:float,hull:Node3D,sim:Sailing,_night:float)->void:
 				node.position=Vector3(n*2.9+sin(a*.91+n)*.25,-.31+sin(a*1.47+n*1.9)*.29,n*.45+sin(a*.53+n)*.50)
 				node.rotation.x=.19*cos(a*1.47+n*1.9)
 			else: node.visible=sin(a*1.4+n*.8)>.06
-	elif kind=="ship":
-		pos.x+=fmod(age*.90,225.)
 	if kind=="flying_fish":
 		ordinary.global_transform=hull.global_transform
 		ordinary.position=hull.global_transform*base_position
 	elif kind in ["dolphins","plankton"]:
 		ordinary.position=hull.global_transform*pos
 		ordinary.rotation.y=hull.rotation.y
-	else:
-		ordinary.position=pos.rotated(Vector3.UP,-bearing)
-		if kind not in ["albatross","ice"]:
+	elif kind in ["albatross","golondrina"]:
+		ordinary.position=pos.rotated(Vector3.UP,-spawn_heading)
+		if other_boat:
 			ordinary.position.y+=sim.wave_at(sim.water_position+Vector2(ordinary.position.x,ordinary.position.z))
-			ordinary.rotation.x=.025*sin(a*.81)
-		if other_boat:other_boat.rotation.y=-bearing-.32
+			other_boat.rotation.y=-spawn_heading-.32
+	elif kind in WATER_SIGHTINGS:
+		_place_on_water(sim)
 	if lights.visible:
 		var pace:=event_id in ["pacing_lights","held_level"]
 		var offset:=Vector3(18. if pace else -16.,2.9,-55. if pace else -121.)
 		if event_id=="sky_ring":offset=Vector3(0,35,-18.)
-		lights.position=offset.rotated(Vector3.UP,-(deg_to_rad(sim.heading) if pace else bearing))
+		lights.position=offset.rotated(Vector3.UP,-(deg_to_rad(sim.heading) if pace else light_bearing))
 		if maneuver!="":
 			observing+=dt
 			var orbit:=start_bearing
@@ -196,3 +228,27 @@ func advance(dt:float,hull:Node3D,sim:Sailing,_night:float)->void:
 			if observing>(83. if maneuver=="circle" else 18.):
 				maneuver=""
 				lights.visible=expected_lights
+
+func _place_on_water(sim:Sailing)->void:
+	# The rendered hull stays at the origin. Driftwood and other sightings
+	# occupy a patch of water, so subtract the boat's full track, leeway included.
+	var water_point:=water_anchor+water_velocity*age
+	var relative:=water_point-sim.water_position
+	ordinary.position=Vector3(relative.x,base_position.y,relative.y)
+	if kind=="tree":
+		_float_tree(water_point,sim)
+	elif kind!="ice":
+		ordinary.position.y+=sim.wave_at(water_point)
+		ordinary.rotation.x=.025*sin(sim.elapsed*.81)
+
+func _float_tree(at:Vector2,sim:Sailing)->void:
+	# The root ball and the crown can sit on different slopes of the same swell.
+	var yaw:=-spawn_heading+.26
+	var trunk:=Vector2(cos(yaw),-sin(yaw))
+	var across:=Vector2(sin(yaw),cos(yaw))
+	var root_height:=sim.wave_at(at-trunk*2.)
+	var crown_height:=sim.wave_at(at+trunk*2.)
+	var near_height:=sim.wave_at(at+across*.60)
+	var far_height:=sim.wave_at(at-across*.60)
+	ordinary.position.y+=(root_height+crown_height)*.5
+	ordinary.rotation=Vector3(-atan2(near_height-far_height,1.2),yaw,atan2(crown_height-root_height,4.))

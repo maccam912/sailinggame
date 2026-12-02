@@ -4,6 +4,7 @@ const S = preload("res://scripts/ui/print.gd")
 const WatchKey = preload("res://scripts/ui/watch_key.gd")
 const TillerScale = preload("res://scripts/ui/tiller_scale.gd")
 const Compass = preload("res://scripts/ui/compass_strip.gd")
+const DepartureMarks = preload("res://scripts/sea/departure_marks.gd")
 const Instrument = preload("res://scripts/ui/work_instrument.gd")
 const Chart = preload("res://scripts/ui/passage_chart.gd")
 const DeckRound = preload("res://scripts/ui/deck_round.gd")
@@ -42,6 +43,15 @@ var guided := true
 var muted := false
 var radio_voice := true
 var sheet_key: Button
+var vane_key: Button
+var vane_course: Label
+var vane_controls: HBoxContainer
+var sheet_panel: Panel
+var live_sheet: HSlider
+var sheet_feedback: Label
+var pilot_card: Panel
+var pilot_bearing: Label
+var pilot_run: Label
 var round_step := 0
 var round_scores := {}
 var deck_check
@@ -165,7 +175,7 @@ func _start(who: String) -> void:
 	if game.is_ending():
 		show_ending()
 	elif who != "resume":
-		welcome()
+		_cast_off_hint()
 
 func _build_hud() -> void:
 	mode="sail"
@@ -181,6 +191,15 @@ func _build_hud() -> void:
 	hud.add_child(clock_readout)
 	S.place(clock_readout,32,23,173,40)
 	clock_readout.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	var clock_key:=Button.new()
+	clock_key.flat=true
+	clock_key.tooltip_text="Pass time · open watch notes"
+	clock_key.accessibility_name="Pass time"
+	clock_key.set_meta("nav_id","pass_time")
+	clock_key.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
+	clock_key.pressed.connect(watch_card)
+	hud.add_child(clock_key)
+	S.place(clock_key,32,21,173,44)
 	var pause_key:=_deck_key(hud,"menu","pause","Pause & log · Esc",pause_menu)
 	S.place(pause_key,-83,20,53,46,1,0)
 
@@ -203,11 +222,12 @@ func _build_hud() -> void:
 
 	var keys:=S.row(hud,3)
 	keys.alignment=BoxContainer.ALIGNMENT_END
-	S.place(keys,-263,-86,233,58,1,1)
-	sheet_key=_deck_key(keys,"sheet","sail","Mainsheet · adjust sail trim",quick_trim)
+	S.place(keys,-326,-86,296,58,1,1)
+	sheet_key=_deck_key(keys,"sheet","sail","Mainsheet · W to haul, S to ease",quick_trim)
+	vane_key=_deck_key(keys,"vane_toggle","vane","Hold this heading · V",_toggle_vane)
 	_deck_key(keys,"papers","papers","Chart and log · L",lap_papers)
 	_deck_key(keys,"stations","stations","Boat stations · Tab",stations)
-	cue_card=_deck_key(keys,"watch","watch","Next job · Q",watch_card)
+	cue_card=_deck_key(keys,"watch","watch","Watch notes and fast forward · Q",watch_card)
 	for key in keys.get_children():
 		key.custom_minimum_size=Vector2(55,56)
 	var rudder_box:=Control.new()
@@ -219,6 +239,7 @@ func _build_hud() -> void:
 	tiller.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	tiller.value_changed.connect(func(v): game.steer(v))
 	tiller.drag_ended.connect(func(_m): tiller.value=0.)
+	_build_sailing_controls()
 	hint_panel=Panel.new()
 	hud.add_child(hint_panel)
 	hint_panel.mouse_filter=Control.MOUSE_FILTER_IGNORE
@@ -261,16 +282,93 @@ func show_instruments() -> void:
 		key.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		S.label(line,row[2],22,S.IVORY,S.BODY)
 
+func _build_sailing_controls() -> void:
+	pilot_card=S.panel(hud,Color("#0b161ed6"))
+	pilot_card.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	S.place(pilot_card,32,70,320,60)
+	pilot_bearing=S.label(pilot_card,"",21,S.IVORY,S.HEAD)
+	S.place(pilot_bearing,12,3,302,29)
+	pilot_run=S.label(pilot_card,"",17,S.CYAN,S.BODY)
+	S.place(pilot_run,12,31,302,25)
+	vane_controls=S.row(hud,3)
+	vane_controls.alignment=BoxContainer.ALIGNMENT_CENTER
+	S.place(vane_controls,-125,-122,250,44,.5,1)
+	_key(vane_controls,"−5°",_adjust_vane.bind(-5.),"vane_minus")
+	vane_course=S.label(vane_controls,"",19,S.IVORY,S.HEAD)
+	vane_course.custom_minimum_size.x=94
+	vane_course.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	vane_course.add_theme_constant_override("outline_size",4)
+	vane_course.add_theme_color_override("font_outline_color",S.NAVY)
+	_key(vane_controls,"+5°",_adjust_vane.bind(5.),"vane_plus")
+	sheet_panel=S.panel(hud,Color("#101c29f2"),Color("#627b82"),1)
+	S.place(sheet_panel,-326,-179,296,86,1,1)
+	sheet_feedback=S.label(sheet_panel,"",21,S.CYAN,S.HEAD)
+	S.place(sheet_feedback,15,4,266,32)
+	live_sheet=HSlider.new()
+	live_sheet.min_value=0.
+	live_sheet.max_value=1.
+	live_sheet.step=.01
+	live_sheet.scrollable=false
+	live_sheet.accessibility_name="Mainsheet, tight to eased"
+	live_sheet.tooltip_text="Left to haul in, right to ease out"
+	sheet_panel.add_child(live_sheet)
+	S.place(live_sheet,16,33,264,46)
+	live_sheet.value_changed.connect(_set_live_sheet)
+	sheet_panel.hide()
+
+func _set_live_sheet(value:float) -> void:
+	game.trim_under_sail(value)
+	update_hud()
+
 func quick_trim() -> void:
-	for action in game.voyage.panel("helm").actions:
-		if action.get("skill")=="trim":
-			station="helm"
-			select_action(action)
-			return
+	sheet_panel.visible=not sheet_panel.visible
+	update_hud()
+
+func _toggle_vane() -> void:
+	tiller.value=0.
+	game.toggle_vane()
+	update_hud()
+
+func _adjust_vane(degrees:float) -> void:
+	game.adjust_vane(degrees)
+	update_hud()
+
+func _sailing_feedback(st:Dictionary,obs:Dictionary) -> void:
+	var helm:=physical_station=="helm"
+	vane_key.visible=helm
+	vane_controls.visible=helm and st.vane
+	vane_key.due=bool(st.vane)
+	var steering:="Sheet to tiller" if st.sheet_to_tiller else "Vane"
+	var held_course:="%03d°"%posmod(roundi(st.course),360)
+	vane_key.help_text("Release %s · V"%held_course if st.vane else "Hold current heading · V")
+	vane_key.queue_redraw()
+	vane_course.text="%s %s"%[steering,held_course]
+	if not helm: sheet_panel.hide()
+	live_sheet.set_value_no_signal(st.trim)
+	var sheet_error:float=st.trim-float(obs.get("ideal_sheet",st.trim))
+	var telltales:="Drawing"
+	if absf(float(obs.get("apparent_wind",90.)))<18.: telltales="Head to wind"
+	elif sheet_error>.09: telltales="Haul in"
+	elif sheet_error<-.09: telltales="Ease out"
+	sheet_feedback.text="Sheet %d%%   ·   %s"%[roundi(st.trim*100),telltales]
+	sheet_key.due=sheet_panel.visible
+	sheet_key.queue_redraw()
+	pilot_card.visible=helm
+	var bearing:float=st.recommended_course
+	var stage:=int(st.departure_stage)
+	var pilotage:bool=not st.departure_position.is_empty() and stage<DepartureMarks.NAMES.size()
+	if pilotage:
+		var offset:Vector2=DepartureMarks.anchor(stage)-game.world.sim.water_position
+		bearing=fposmod(rad_to_deg(atan2(offset.x,-offset.y)),360.)
+		pilot_bearing.text="%s   %d m   %03d°"%[DepartureMarks.NAMES[stage],roundi(offset.length()),posmod(roundi(bearing),360)]
+	else:
+		pilot_bearing.text="%s   %03d°"%[st.region,posmod(roundi(bearing),360)]
+	var made_good:=float(obs.track_speed_knots)*cos(deg_to_rad(float(obs.track_heading)-bearing))
+	pilot_run.text="Yellow buoy   ·   %.1f kn closing"%made_good if pilotage else "%.1f kn made good   ·   %.1f nm run"%[made_good,st.run]
 
 func _deck_legend(parent:Control) -> void:
 	var keys:=S.row(parent,12)
-	for pair in [["watch","Next job"],["stations","Stations"],["papers","Chart / log"]]:
+	for pair in [["watch","Watch notes"],["stations","Stations"],["papers","Chart / log"]]:
 		var item:=S.row(keys,5)
 		item.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		S.glyph(item,pair[0],S.RUST,22)
@@ -286,15 +384,10 @@ func _vitals(parent:Control,st:Dictionary) -> void:
 		title.accessibility_name="%s %d percent"%[item[0],roundi(value)]
 		S.meter(column,"level",value/100.0,S.RUST if value<30 else Color("#365a5c"))
 
-func welcome() -> void:
-	var kit:bool=game.state.skipper=="kit"
-	_shell("First watch" if kit else "Nine days astern","FALMOUTH   /   1998",true)
-	S.label(content,"Kit —" if kit else "Inès —",34,S.RUST,S.PENCIL)
-	var note:="Start at the helm. Read the wind, then trim the sail until both ribbons fly together. The vane will steer while you work." if kit else "The new mast is stepped. Nine days behind the fleet, Pétrel finally has clear water ahead."
-	S.label(content,note,25,S.INK,S.SERIF,true)
-	S.rule(content,Color("#aaa58e"))
-	_deck_legend(content)
-	_key(content,"Take watch",close_page,"welcome","play",true,true)
+func _cast_off_hint() -> void:
+	if guided:
+		_show_hint("Steer with the tiller or A / D. Pass close to the yellow buoys. Tap the clock to pass time.",tiller.get_global_rect())
+		hint_time=7.
 
 func _clear_page() -> void:
 	if game and game.soundscape: game.soundscape.stop_radio()
@@ -308,7 +401,7 @@ func _clear_page() -> void:
 	chart = null
 	action_id = ""
 	if game and game.playing:
-		game.voyage.set_busy(false)
+		game.pause_watch(false)
 
 func close_page() -> void:
 	_clear_page()
@@ -387,12 +480,12 @@ func _shell(title_words:String, index:String, paper:bool, wide:=false) -> void:
 		body.minimum_size_changed.connect(_fit_menu_sheet.bind(card,shadow,body),CONNECT_DEFERRED)
 		_fit_menu_sheet.call_deferred(card,shadow,body)
 	if game.playing:
-		game.voyage.set_busy(true)
+		game.pause_watch(station in ["menu","debug"])
 		hud.visible=false
 		if mode!="ending": mode="page"
 
 func _work_button(a:Dictionary,paper:bool,primary:bool) -> void:
-	var glyphs={"trim":"sail","vane":"helm","reef":"sail","repair":"deck","sight":"sun","timer":"timer","radio":"radio"}
+	var glyphs={"trim":"sail","vane":"helm","reef":"sail","repair":"deck","sight":"sun","radio":"radio"}
 	var id:String=a.id
 	var symbol:String=glyphs.get(str(a.get("skill","")),"play" if primary else "")
 	var btn:=_key(content,str(a.label),select_action.bind(a),id,symbol,primary,paper)
@@ -418,14 +511,15 @@ func update_hud() -> void:
 	compass.queue_redraw()
 	tiller.get_parent().visible=physical_station=="helm"
 	sheet_key.visible=physical_station=="helm"
+	_sailing_feedback(st,obs)
 	if is_instance_valid(sailing_reading):
 		sailing_reading.text="%.1f kn    /    %03d°"%[obs.get("speed_kn",0.),posmod(roundi(obs.get("compass",st.course)),360)]
 		tool_ui.target=clampf(float(obs.get("ideal_sheet",tool_ui.target)),.08,.94)
 		_update_work_reading()
-	cue_card.due=guided
+	cue_card.due=guided and (st.active_story or not st.problems.is_empty())
 	cue_card.unread=notice_unread
-	cue_card.pictogram.self_modulate=S.AMBER if guided or notice_unread else S.IVORY
-	cue_card.help_text(str(st.objective)+" · Q" if guided else "Watch bill · Q")
+	cue_card.pictogram.self_modulate=S.AMBER if cue_card.due or notice_unread else S.IVORY
+	cue_card.help_text("Watch notes and fast forward · Q")
 	if notice_unread: cue_card.help_text(hud_notice)
 	cue_card.queue_redraw()
 	if mode=="sail" and game.is_ending(): show_ending()
@@ -438,6 +532,9 @@ func notify_watch(words:String) -> void:
 		cue_card.unread=true
 		cue_card.help_text(words)
 		cue_card.queue_redraw()
+		if mode=="sail":
+			_show_hint(words,sheet_panel.get_global_rect() if sheet_panel.is_visible_in_tree() else cue_card.get_global_rect())
+			hint_time=4.5
 
 func _process(delta:float) -> void:
 	if hint_time>0:
@@ -448,17 +545,20 @@ func watch_card() -> void:
 	station="watch"
 	notice_unread=false
 	var st:Dictionary=game.state
-	_shell(str(st.objective),"WATCH BILL   /   DAY %02d"%int(st.day),true)
-	S.label(content,str(st.hint),20,S.INK,S.BODY,true)
-	var next:=str(st.get("next_station","helm"))
-	_key(content,STATIONS.get(next,next.capitalize()),open_station.bind(next),"station_"+next,next,true,true)
+	_shell("Watch notes","%s   /   DAY %02d"%[st.watch.to_upper(),int(st.day)],true)
+	_key(content,"Sail until "+str(st.next_watch_time),finish_action.bind("fast_forward",1.0,""),"fast_forward","clock",true,true)
+	if st.hour>=6.:
+		_key(content,"Sail to dawn",finish_action.bind("sail_to_dawn",1.0,""),"sail_to_dawn","sail",false,true)
+	S.label(content,"Under way, the clock runs in real time. Standing a watch sails this course ahead to the time shown or an earlier event.",19,S.INK,S.BODY,true)
+	if not str(st.story).is_empty(): _key(content,str(st.story_title),open_station.bind("story"),"station_story","story",false,true)
 	if not hud_notice.is_empty():
 		var latest:=S.label(content,hud_notice,21,S.RUST,S.PENCIL,true)
 		latest.accessibility_name="Last notice. "+hud_notice
 	S.rule(content,Color("#b2ac94"))
+	var next:=str(st.next_station)
+	_key(content,str(st.objective),open_station.bind(next),"station_"+next,next,false,true)
+	S.label(content,str(st.hint),19,S.INK,S.BODY,true)
 	_vitals(content,st)
-	if not str(st.get("story","")).is_empty(): _key(content,str(st.story_title),open_station.bind("story"),"station_story","story",false,true)
-	if st.get("can_fast_forward",false): _key(content,"Stand watch",finish_action.bind("fast_forward",1.0,""),"fast_forward","watch",false,true)
 	_key(content,"Boat stations",stations,"stations","stations",false,true)
 
 func stations() -> void:
@@ -527,9 +627,6 @@ func open_station(id:String,keep_scroll:=0) -> void:
 		S.label(content,report,21 if paper else 18,S.RUST if paper else S.AMBER,S.PENCIL if paper else S.BODY,true)
 		S.rule(content,Color("#aaa68f") if paper else Color("#425965"))
 	_station_reading(id,data,paper)
-	if not report.is_empty() and str(game.state.next_station)!=id:
-		var upcoming:String=game.state.next_station
-		_key(content,"Next  /  "+STATIONS.get(upcoming,"Watch"),open_station.bind(upcoming),"station_"+upcoming,upcoming,true,paper)
 	var actions:Array=data.get("actions",[])
 	for i in actions.size(): _work_button(actions[i],paper,i==0)
 	match id:
@@ -552,10 +649,10 @@ func select_action(a: Dictionary) -> void:
 	var skill := str(a.get("skill",""))
 	report=""
 	if id=="rounds":
-		round_step=0
+		round_step=DeckRound.fitting_for(game.state)
 		round_scores.clear()
 		deck_round()
-	elif skill in ["trim","sight","radio","timer","reef","repair","vane"]:
+	elif skill in ["trim","sight","radio","reef","repair","vane"]:
 		_work(a)
 	elif id in ["break_seal","gps","open_gps","unseal","break_gps"]:
 		confirm_action(a,"Breaking the seal records your retirement from the race. You can keep sailing.")
@@ -606,7 +703,13 @@ func _instrument_changed(_v:float) -> void:
 
 func _update_work_reading() -> void:
 	tool_button.disabled=not tool_ui.can_finish()
-	if action_skill in ["trim","vane","radio","sight"]:
+	if action_skill=="trim":
+		tool_reading.text="%d%% eased"%roundi(tool_ui.value*100.)
+	elif action_skill=="vane":
+		tool_reading.text="%03d°"%posmod(roundi(tool_ui.value*360.),360)
+	elif action_skill=="radio":
+		tool_reading.text="RACE NET" if tool_ui.can_finish() else ""
+	elif action_skill=="sight":
 		tool_reading.text="ON MARK" if tool_ui.quality()>0.92 else ("WORKABLE" if tool_ui.can_finish() else "ADJUST")
 	else:
 		tool_reading.text="READY" if tool_ui.can_finish() else ""
@@ -621,7 +724,7 @@ func _confirm_work() -> void:
 func finish_action(id: String, quality: float, skill: String) -> void:
 	var last_station:=station
 	var previous_event: String=game.state.event
-	game.voyage.set_busy(false)
+	game.pause_watch(false)
 	var reading: float=tool_ui.value if is_instance_valid(tool_ui) else -1.0
 	var result: String=game.take_action(id,quality,skill,reading,round_scores if id=="rounds" else {})
 	report=result
@@ -640,9 +743,9 @@ func finish_action(id: String, quality: float, skill: String) -> void:
 	if id=="start_ines":
 		physical_station="helm"
 		close_page()
-		welcome()
+		_cast_off_hint()
 		return
-	if game.state.day!=game.last_day_before_act:
+	if id in ["fast_forward","sail_to_dawn"] or game.state.day!=game.last_day_before_act:
 		physical_station="helm"
 		close_page()
 	else:
@@ -653,24 +756,20 @@ func finish_action(id: String, quality: float, skill: String) -> void:
 func deck_round() -> void:
 	var check:Array=DeckRound.CHECKS[round_step]
 	game.world.set_station(check[2])
-	_shell(check[1],"DECK ROUNDS   /   %d OF %d"%[round_step+1,DeckRound.CHECKS.size()],false)
+	_shell(check[1],"DECK INSPECTION",false)
 	deck_check=DeckRound.new()
 	content.add_child(deck_check)
-	deck_check.setup(round_step)
+	deck_check.setup(round_step,game.state)
 	deck_check.adjusted.connect(_pose_deck_check)
 	_pose_deck_check()
-	_key(content,"Record rounds" if round_step==2 else "Next fitting",_finish_deck_check,"round_next","deck",true)
+	_key(content,"Record inspection",_finish_deck_check,"round_next","deck",true)
 
 func _pose_deck_check() -> void:
 	game.world.pose_deck_work(round_step,deck_check.travel,deck_check.keeper)
 
 func _finish_deck_check() -> void:
 	round_scores[DeckRound.CHECKS[round_step][0]]=deck_check.quality()
-	round_step+=1
-	if round_step>=DeckRound.CHECKS.size():
-		finish_action("rounds",1.0,"")
-	else:
-		deck_round()
+	finish_action("rounds",1.0,"")
 
 func plot_fleet() -> void:
 	_shell("Fleet fixes","HF   /   MOIRA PENROSE",true)
@@ -772,12 +871,12 @@ func show_chart() -> void:
 func handbook(from_title:=false,chapter:=0) -> void:
 	var leaves:=[
 		["Boat controls","helm","Drag the view to look around. Choose a station to move there. On deck, the rounds take you from the cockpit to the mast and bow. Hold an icon to see its name.","Tiller    A / D     •     Stations    Tab"],
-		["Sails and wind","sail","The sheet is the rope that turns the sail. Crank the winch until the two ribbons stream together. If the boat leans hard and keeps turning into the wind, shorten sail.","Reef    Make the sail smaller to keep the boat upright and easier to steer."],
-		["Self-steering","compass","A wind vane steers while you work. Trim the sail, set the vane dial, then stand watch to pass quiet hours.","Balance helper    Sets a steady sail and course."],
+		["Sails and wind","sail","The sheet is the rope that turns the sail. Haul or ease the mainsheet while watching the speed log and telltales. If the boat leans hard and keeps turning into the wind, shorten sail.","Reef    Make the sail smaller to keep the boat upright and easier to steer."],
+		["Self-steering","compass","Steer the course you want and engage the vane to hold it. The two bearing keys move the set course five degrees at a time. Open Watch notes to sail ahead to the next watch.","Balance helper    Sets a steady sail and course."],
 		["Sights and charts","chart","The compass gives direction. The speed log counts miles. Touch the reflected Sun to the horizon with the sextant. Cross a morning line with a noon sight for a better fix.","Dead reckoning    Position estimated from course and distance."],
-		["Fleet radio","radio","Tune the evening schedule until the needle rises. Copy the fleet positions and choose a reply. Other skippers remember what you tell them.","18:00    Race HQ schedule"],
-		["Repairs and sleep","bunk","Check the deck for chafe, leaks and torn seams. A spare costs one kit. A makeshift repair stays with the boat. Dry off below, write the log and wind the nap timer.","Heave-to    Slow down for a longer sleep."],
-		["Keyboard","menu","1–6   Cockpit, deck, chart, radio, log, bunk.\nTab   Stations     Q   Watch bill     C   Chart     L   Papers\nEsc   Close or pause     ← / →   Adjust an instrument.","All instruments also have touch controls."]]
+		["Fleet radio","radio","Select the race net on the HF receiver at 18:00. Copy the fleet positions and choose a reply. Other skippers remember what you tell them.","18:00    Race HQ schedule"],
+		["Repairs and sleep","bunk","Check the deck for chafe, leaks and torn seams. A spare costs one kit. A makeshift repair stays with the boat. At night, choose short naps under sail or heave-to for a longer sleep.","Heave-to    Slow down for a longer sleep."],
+		["Keyboard","menu","1–6   Cockpit, deck, chart, radio, log, bunk.\nW/S   Haul/ease sheet     V   Hold/release heading\nTab   Stations     Q   Watch notes / pass time     C   Chart     L   Papers\nEsc   Close or pause     ← / →   Adjust an instrument.","All instruments also have touch controls."]]
 	chapter=clampi(chapter,0,leaves.size()-1)
 	_shell("Skipper’s handbook","ABOARD   /   1998 EDITION",true,true)
 	_deck_legend(content)
@@ -960,6 +1059,16 @@ func lap_papers() -> void:
 		S.place(note,13,49,308,132)
 
 func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed and game.playing and mode=="sail" and physical_station=="helm":
+		match e.physical_keycode:
+			KEY_W, KEY_S:
+				_set_live_sheet(clampf(float(game.state.trim)+(-.04 if e.physical_keycode==KEY_W else .04),0.,1.))
+				get_viewport().set_input_as_handled()
+				return
+			KEY_V:
+				if not e.echo: _toggle_vane()
+				get_viewport().set_input_as_handled()
+				return
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode==KEY_ESCAPE:
 			if mode=="ending": return
@@ -974,7 +1083,7 @@ func _unhandled_input(e: InputEvent) -> void:
 		if mode!="sail" or not game.playing: return
 		match e.keycode:
 			KEY_TAB: stations()
-			KEY_Q: watch_card()
+			KEY_Q,KEY_T: watch_card()
 			KEY_C: show_chart()
 			KEY_L: lap_papers()
 			KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6:

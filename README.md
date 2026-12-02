@@ -4,21 +4,25 @@ A single-player sailing game set in the 1998 Anniversary Globe. Kit Aronsen leav
 
 ## Your first watch
 
-Choose **Cast off**, then **Take watch**. The amber clipboard opens the watch bill. It explains your next job and takes you to the station. Start by reading the morning glass. The mainsheet changes the sail angle, the two telltales show its trim, and the vane holds the course while you leave the tiller. The balance helper is available during the morning sail check.
+Choose **Cast off** to take the tiller at Falmouth. Two yellow race marks lie off the harbor. Steer past each within 16 metres. The cockpit shows its bearing, range and how fast you are closing. Beyond the marks, the same display shows the passage bearing, speed made good along it and the day’s run.
 
-Drag the view to look around. At the helm, drag the tiller or use **A/D** to turn. Open the mainsheet to adjust trim with live speed and heading. Tap the boat silhouette to choose a station. During deck rounds, work the bilge pump, feed the halyard through its guide, and secure the bow shackle. Rushed work raises the chance that the fitting will fail on a later watch. Hold a cockpit button for its tooltip.
+Drag the view to look around. Drag the tiller or use **A/D** to steer. Open the sail icon to trim the mainsheet while you watch the boat accelerate. Tap the vane icon to hold your current heading, then use **−5° / +5°** to adjust the course. Taking the tiller releases the vane.
 
 | Control | Use |
 | --- | --- |
-| Q | Read the watch bill |
+| W / S | Haul in / ease the mainsheet |
+| V | Hold the current heading or release the vane |
+| Clock, Q or T | Open watch notes and pass time |
 | Tab | Choose a boat station |
 | 1–6 | Cockpit, deck, chart table, radio, log, bunk |
 | C | Study the full passage chart |
 | L / Papers | Glance down at the chart or log while sailing |
 | Escape | Put down the current instrument or open the pause menu |
-| F10 | Open Debug voyage for weather, wind, encounters, events, and gear failures |
+| F10 | Open Debug voyage for weather, wind, encounters, events and gear failures |
 
-A balanced boat can stand an uneventful watch on the wind vane. Spend the time on sights, radio reports or repairs when conditions change. The log saves after actions, periodically under way and when the app goes into the background. **Resume** returns to the saved watch. You can continue sailing if you retire from the race.
+The clock runs in real time under way. Use **Sail until** to skip to the next watch or **Sail to dawn** to cover a longer stretch on your chosen course. A story event can interrupt either passage. Routine jobs are optional. Take a noon sight for a better fix, inspect a worn fitting before it parts, or listen in when the fleet calls at 18:00. The speed log records the day’s run even when you stay at the helm.
+
+The game saves after actions, periodically under way and when the app goes into the background. **Resume** returns to the saved watch. You can continue sailing if you retire from the race.
 
 ## Run or build locally
 

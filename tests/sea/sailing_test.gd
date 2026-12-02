@@ -30,6 +30,65 @@ func trial(wind_angle:float,sheet:float,reef:=0,wind:=14.,motor:=false,flat:=fal
 func _initialize()->void:
 	call_deferred("run")
 
+func check_coast(world:World)->void:
+	var port:=World.SeaBook.position_at(0.)
+	world.reset_passage()
+	world.set_conditions({"day":1,"true_lat":port.lat,"true_lon":port.lon,"departure_position":[0.,0.]})
+	var harbor:=world.coast_origin
+	var coast_rotation:=world.coast.rotation.y
+	var sailed:=Vector2(-162.,86.)
+	world.reset_passage()
+	world.sim.water_position=sailed
+	world.restore_heading(36.)
+	world.set_conditions({"day":1,"departure_position":[sailed.x,sailed.y]})
+	check(world.coast_origin.distance_to(harbor)<.01 and is_equal_approx(world.coast.rotation.y,coast_rotation),"Resuming while turning among the buoys moved Falmouth with the boat.")
+	var jump:=Vector2(-3100.,2500.)
+	world.advance_water(jump)
+	sailed+=jump
+	var offshore_view:=world.coast_origin-world.sim.water_position
+	check(offshore_view.distance_to(harbor-sailed)<.01,"Changing the local origin after a watch skip dragged the coast forward.")
+	world.reset_passage()
+	world.restore_heading(102.)
+	world.set_conditions({"day":1,"along":2.1,"departure_position":[],
+		"true_lat":port.lat-sailed.y/1852./60.,"true_lon":port.lon+sailed.x/1852./60./cos(deg_to_rad(port.lat))})
+	check((world.coast_origin-world.sim.water_position).distance_to(offshore_view)<.01,"Reloading offshore brought the departure harbor alongside again.")
+	world.set_conditions({"day":2})
+	check(not world.coast.visible,"The open-sea passage kept the departure coast in view.")
+	world.set_conditions({"day":80,"ending":"home_port"})
+	var berth:=world.coast_origin
+	check(world.coast.visible and berth.distance_to(world.sim.water_position)<60. and world.quay.visible,"The final mooring should put the harbor beside the boat.")
+	world.set_conditions({"ending":"credits","choice":"cast_off","harbor":false})
+	check(world.coast_origin.is_equal_approx(berth) and world.coast.visible and not world.quay.visible,"Casting off in the credits moved the harbor.")
+
+func check_wake(world:World)->void:
+	var sim:=world.sim
+	world.wake_history.clear()
+	sim.heading=0.
+	sim.speed=5.*Sailing.KNOT
+	for step in 24:
+		sim.elapsed+=1.
+		sim.water_position.y-=sim.speed
+		sim.distance_nm+=sim.speed/1852.
+		world._update_wake()
+	var count:=int(world.sea_mat.get_shader_parameter("wake_count"))
+	check(count>=23 and world.wake_points[count-1].z>55.,"Five knots should leave more than fifty metres of visible track.")
+	if count<6:return
+	var original:=world.wake_history[4]
+	var stored_strength:=original.strength
+	sim.heading=90.
+	sim.speed=.65
+	sim.elapsed+=1.
+	sim.water_position.x+=sim.speed
+	sim.distance_nm+=sim.speed/1852.
+	world._update_wake()
+	var prior_leg:=world.wake_points[5]
+	check(Vector2(prior_leg.x,prior_leg.y).distance_to(original.stern-sim.water_position)<.005,"A change of course should leave the previous leg in its original water.")
+	check(world.wake_points[0].w<stored_strength*.2 and prior_leg.w>stored_strength*.8,"Slowing down should narrow the new wash while the earlier fast wake fades in place.")
+	sim.speed=0.
+	sim.elapsed+=World.WAKE_LIFE+1.
+	world._update_wake()
+	check(world.wake_history.is_empty() and int(world.sea_mat.get_shader_parameter("wake_count"))==0,"A dead-still boat should lose the last of its wake.")
+
 func run()->void:
 	var beam:=trial(95.,.45)
 	var reef:=trial(95.,.45,1)
@@ -117,6 +176,8 @@ func run()->void:
 	check(world.hull.transform.is_equal_approx(Transform3D(world.sim.hull_basis(),Vector3.UP*world.sim.heave)),"The moored visual hull must keep using the solver's pose as it bobs.")
 	world.reset_passage()
 	check(is_equal_approx(world.sim.heave,-world.sim.load_waterline) and is_equal_approx(world.hull.position.y,world.sim.heave),"Passage reset must put the rendered hull directly at its designed draft.")
+	check_wake(world)
+	check_coast(world)
 	world.free()
 	if failures==0:print("PASS — sail trim, reefing, buoyancy, steering, astronomical sky, deck travel, rig damage and home port")
 	quit(failures)

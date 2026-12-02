@@ -31,17 +31,24 @@ func _run() -> void:
 	check(v.new_game(),"Could not begin Kit's passage")
 	check(v.status().date=="01 JUL 1998","Wrong departure date")
 	check_navigation()
-	var t:float=v.s.hour
+	check_departure_marks()
+	check_overnight_sailing()
+	var t: float = v.s.hour
 	v.set_busy(true)
-	v.watch(1.0)
-	check(is_equal_approx(v.s.hour,t),"Watch changed while handling rope")
+	v.watch(60.0)
+	check(is_equal_approx(v.s.hour, t), "The pause menu must stop the watch")
 	v.set_busy(false)
-	v.watch(1.0,{"heading":v.s.course,"speed_knots":4})
-	check(v.s.hour>t and v.s.nm>0,"Live sailing did not move the ship")
+	v.watch(60.0, {"heading":v.s.course, "speed_knots":4})
+	check(is_equal_approx(v.s.hour - t, 1.0 / 60) and is_equal_approx(v.s.nm, 4.0 / 60), "A real minute at four knots advances a minute and one fifteenth of a mile")
+	var before_reading: float = v.s.hour
 	action("check")
+	check(is_equal_approx(v.s.hour, before_reading) and v.s.phase == 0, "Reading the glass cannot spend the morning")
+	check(not v.s.vane and not v.s.balanced, "First watch starts under hand steering")
+	action("fast_forward")
+	check(v.s.phase == 1 and is_equal_approx(v.s.hour, 8.0), "The skipper can explicitly advance a hand-steered watch")
 	action("trim")
 	action("vane")
-	check(v.status().can_fast_forward,"Balanced watch cannot advance")
+	check(is_equal_approx(v.s.hour, 8.0), "Sail handling does not jump the clock")
 	var old_status:Dictionary=v.status()
 	check(v.resume_game() and v.s.phase==old_status.phase and is_equal_approx(v.s.nm,old_status.nm) and v.status().region==old_status.region and v.s.notebook==old_status.notebook,"Resume altered the saved watch")
 	check_deck_risk()
@@ -72,6 +79,7 @@ func _run() -> void:
 	other.free()
 	action("start_ines")
 	check(v.s.day==10 and v.s.skipper=="ines" and v.s.bodges.is_empty() and v.s.notebook.is_empty(),"Equipment or evidence carried into Inès")
+	check_departure_marks()
 	while v.s.day<=82 and v.s.ending=="":
 		if not _day(): break
 	check(v.s.ending=="last_calm","Inès's ending did not arrive")
@@ -110,7 +118,58 @@ func check_navigation() -> void:
 	check(skipped_speed>4.6 and skipped_speed<5.6,"The skipped-watch estimate should match an 11-knot beam reach.")
 	v._sail(1.,{"heading":heading,"speed_knots":5.,"track_heading":heading+8.,"track_speed_knots":5.05})
 	check(is_equal_approx(v.s.nm,5.) and v.s.cross>.65,"Leeway should move the true track without changing the forward speed log.")
+	v.s.along = Voyage.SeaBook.leg_length(Voyage.SeaBook.ROUTE[0], Voyage.SeaBook.ROUTE[1]) - 1.0
+	var first_leg: float = v._bearing()
+	var selected_course := fposmod(first_leg + 7.0, 360.0)
+	v.set_helm(0.45, selected_course, true)
+	v._sail(1.0, {"heading":selected_course, "speed_knots":5.0})
+	check(not is_equal_approx(first_leg, v._bearing()) and is_equal_approx(v.s.course, selected_course), "Crossing a chart waypoint changes the suggested route but preserves the vane course")
 	v.s=original
+
+func check_departure_marks() -> void:
+	check(v.s.departure_stage == 0 and v.s.departure_position == [0.0, 0.0], "Each skipper casts off in sight of both marks")
+	var original: Dictionary = v.s.duplicate(true)
+	var inner := Voyage.DepartureMarks.anchor(0)
+	var outer := Voyage.DepartureMarks.anchor(1)
+	var course := inner.normalized()
+	var outer_leg := inner.direction_to(outer)
+	v.observe_departure(inner - course * 12.0)
+	check(v.s.departure_stage == 0, "Approaching the inner mark does not count as passing it")
+	v.observe_departure(inner + course * 2.0)
+	check(v.s.departure_stage == 1, "Passing abeam of the inner mark is recorded")
+	check(v.resume_game() and v.s.departure_stage == 1, "Resuming between the marks keeps the first pass")
+	v.observe_departure(outer - outer_leg * 7.0)
+	v.observe_departure(outer + outer_leg * 2.0)
+	check(v.s.departure_stage == 2 and v.s.journal.size() == original.journal.size() + 1, "The second mark records the completed departure")
+	v.observe_departure(outer + outer_leg * 3.0)
+	check(v.s.journal.size() == original.journal.size() + 1, "Lingering at a buoy cannot log it twice")
+	v.s = original
+	v.save_game()
+
+func check_overnight_sailing() -> void:
+	var original: Dictionary = v.s.duplicate(true)
+	v.s.hour = 23.0 + 59.0 / 60
+	v.s.phase = 6
+	v.s.event_due = ""
+	var heading: float = v.s.course
+	v.set_helm(0.4, heading, true)
+	v.watch(120, {"heading":heading, "speed_knots":5})
+	check(v.s.day == int(original.day) + 1 and is_equal_approx(v.s.hour, 1.0 / 60), "Sailing on deck through midnight advances the calendar without sleeping")
+	check(is_equal_approx(v.s.nm, 5.0 / 30) and v.s.vane and is_equal_approx(v.s.trim, 0.4), "Midnight keeps the yacht moving under its own settings")
+	action("fast_forward")
+	check(is_equal_approx(v.s.hour, 6.0), "After midnight, the next watch is dawn")
+	v.s = original.duplicate(true)
+	v.s.event_due = "far_light"
+	v.s.event_hour = 10.75
+	action("sail_to_dawn")
+	check(is_equal_approx(v.s.hour, 10.75) and v.s.event == "far_light", "Long advances stop at a sighting between watches")
+	v.s = original.duplicate(true)
+	v.s.event_due = ""
+	action("sail_to_dawn")
+	check(v.s.day == int(original.day) + 1 and is_equal_approx(v.s.hour, 6.0), "A quiet long watch reaches tomorrow's dawn without chores or sleep")
+	v.s = original
+	v._reset_timers()
+	v.save_game()
 
 func check_deck_risk() -> void:
 	v.s.erase("deck_risk")
@@ -151,17 +210,21 @@ func _day() -> bool:
 		match int(v.s.phase):
 			0:
 				if v.s.day==19 and v.s.engine: action("engine_off")
-				action("check")
+				if not v.s.worked.has("check"): action("check")
 			1:
-				if day==18 and v.s.skipper=="kit":
+				if day==18 and v.s.skipper=="kit" and not v.s.worked.has("calm"):
 					check(v.s.event=="wrong_calm","First calm missed the morning helm")
 					action("motor_calm" if motor_route else "wait_calm")
 				action("balance")
-			2: action("reckon" if v.s.weather=="Sea fog" else "sight")
+			2:
+				if not v.s.today_fix: action("reckon" if v.s.weather=="Sea fog" else ("afternoon" if v.s.hour > 12.35 else "sight"))
 			3:
 				if not v.s.problems.is_empty(): action("spare" if v.s.spares>0 and day%2==0 else "bodge")
-				else: action("rounds")
+				elif not v.s.worked.has("rounds"): action("rounds")
 			4:
+				if v.s.worked.has("reply"):
+					action("fast_forward")
+					continue
 				action("tune")
 				if day==1:
 					var n:int=v.s.marks.size()
@@ -173,7 +236,9 @@ func _day() -> bool:
 					var cross:Dictionary=v.s.marks[int(v.s.plots_today.Corrie)]
 					check(cross.lat==49.25 and cross.lon==-8.4 and not v.plot_boat("Corrie",49,-9),"Assisted plotting overwrote the hand mark")
 				action("silent" if v.s.radio_key=="" else "help")
-			5: action("log_personal")
+			5:
+				if not v.s.worked.has("log"): action("log_personal")
 			6: action("nap")
+		if v.s.day == day and v.s.ending == "": action("fast_forward")
 	check(guard<24,"Daily loop stalled on day "+str(day))
 	return guard<24

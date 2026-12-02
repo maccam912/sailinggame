@@ -37,7 +37,7 @@ const ENCOUNTERS := {
 	"plankton":["A luminous wake","The water coming off the rudder glitters. A bucketful glows when you stir it."],
 	"ship":["Crossing lights","A white masthead light above a red sidelight moves across the bow. The bearing is changing."],
 	"float":["A fishing float","A sun-bleached fishing float noses through the chop. Its cracked orange paint has a thumbprint shape."],
-	"tree":["A tree at sea","Roots first, an entire tree turns end over end in the swell. Give it a wide berth."],
+	"tree":["A tree at sea","A tangle of roots breaks the surface. A pale length of trunk rolls into view behind it. Give it a wide berth."],
 	"sail":["A sail on the horizon","A little triangle of cream cloth. For half a minute there is another boat in the world."],
 	"albatross":["A visitor astern","An albatross passes the vane without beating its wings, then banks for another pass."],
 	"ice":["Low ice","A blue shape in the trough fails to rise with the sea. Alter course while you can still pick it out."],

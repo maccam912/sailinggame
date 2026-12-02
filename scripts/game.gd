@@ -26,6 +26,7 @@ var last_ending := ""
 func _ready() -> void:
 	voyage = Voyage.new()
 	add_child(voyage)
+	voyage.saving.connect(_capture_sighting)
 	world = World.new()
 	add_child(world)
 	world.process_mode = Node.PROCESS_MODE_DISABLED
@@ -50,11 +51,22 @@ func start(who: String) -> bool:
 	sheet_preview = -1
 	manual = 0
 	keyboard_turn = 0
+	poll = 0.0
 	world.process_mode = Node.PROCESS_MODE_INHERIT
 	state = voyage.status()
 	world.reset_passage()
 	_sync()
+	if who=="resume": world.activity.restore_sighting(voyage.s.get("sighting",{}),world.sim)
 	return true
+
+func _capture_sighting() -> void:
+	if not playing or state.is_empty() or state.day!=voyage.s.day or state.skipper!=voyage.s.skipper: return
+	if state.encounter==voyage.s.encounter:
+		voyage.s.sighting=world.activity.capture_sighting(world.sim)
+
+func pause_watch(paused:bool) -> void:
+	voyage.set_busy(paused)
+	world.process_mode=Node.PROCESS_MODE_DISABLED if paused or suspended else Node.PROCESS_MODE_INHERIT
 
 func is_ending() -> bool:
 	return not str(state.get("ending","")).is_empty()
@@ -69,6 +81,28 @@ func steer(input: float) -> void:
 		voyage.set_helm(float(state.trim),float(state.course),false)
 	manual=input
 	_set_controls()
+
+func trim_under_sail(value: float) -> void:
+	voyage.set_helm(value, state.course, state.vane)
+	state.trim=voyage.s.trim
+	_set_controls()
+
+func toggle_vane() -> void:
+	var engage:bool=not state.vane
+	var heading:float=world.sim.heading
+	manual=0.0
+	keyboard_turn=0.0
+	voyage.set_helm(state.trim,heading,false)
+	if engage:
+		voyage.s.sheet_to_tiller=voyage.s.vane_lost
+		voyage.set_helm(state.trim,heading,true)
+	voyage.save_game()
+	_sync()
+
+func adjust_vane(degrees: float) -> void:
+	if not state.vane: return
+	voyage.set_helm(state.trim,state.course+degrees,true)
+	_sync()
 
 func preview_sheet(value: float) -> void:
 	sheet_preview=value
@@ -86,21 +120,43 @@ func _set_controls() -> void:
 
 func take_action(id: String, quality: float, skill: String, reading := -1.0, deck_checks := {}) -> String:
 	last_day_before_act=int(state.day)
+	var latitude:float=state.true_lat
+	var longitude:float=state.true_lon
 	sheet_preview=-1
 	if skill=="vane" and reading>=0:
 		voyage.set_helm(state.trim,reading*360,state.vane)
-	var words: String=voyage.act(id,quality,deck_checks)
+	if id in ["fast_forward","sail_to_dawn","nap","wait_stars"] and not state.vane:
+		voyage.set_helm(state.trim,world.sim.heading,false)
+	var words: String=voyage.act(id,quality,deck_checks,false)
+	if words.is_empty():
+		_sync()
+		return "That opportunity has passed. Check the current watch notes."
 	if skill=="trim" and reading>=0:
 		voyage.set_helm(reading,voyage.s.course,voyage.s.vane)
-		voyage.save_game()
-	var cue: String={"trim":"winch","vane":"winch","reef":"winch","repair":"repair","sight":"pencil","timer":"timer","radio":"radio"}.get(skill,"")
+	var cue: String={"trim":"winch","vane":"winch","reef":"winch","repair":"repair","sight":"pencil","radio":"radio"}.get(skill,"")
+	if id in ["nap","heave"]: cue="timer"
 	if id in ["help","mislead","silent","phone","press","divert","report_fix"]: cue="radio"
 	if id.begins_with("log_") or id in ["plot","reckon","check","copy_home","recheck"]: cue="pencil"
 	if cue!="": soundscape.play_cue(cue)
-	if id=="start_ines": world.reset_passage()
+	if id=="start_ines":
+		world.reset_passage()
+	elif voyage.s.true_lat!=latitude or voyage.s.true_lon!=longitude:
+		_relocate_after_jump(latitude,longitude)
 	_sync()
 	world.respond_to(id)
+	voyage.save_game()
 	return words
+
+func _relocate_after_jump(latitude:float,longitude:float) -> void:
+	var north:float=(voyage.s.true_lat-latitude)*60.*1852.
+	var east:float=wrapf(voyage.s.true_lon-longitude,-180.,180.)*cos(deg_to_rad(latitude))*60.*1852.
+	var displacement:=Vector2(east,-north)
+	if not voyage.s.departure_position.is_empty():
+		# Passing time can sail beyond the marks, but only a live pass rounds one.
+		var local:Vector2=world.sim.water_position+displacement
+		voyage.s.departure_position=[] if local.length()>350. else [local.x,local.y]
+	var hours:float=(voyage.s.day-state.day)*24.+voyage.s.hour-state.hour
+	world.advance_water(displacement,maxf(0.,hours)*3600.)
 
 func _sync() -> void:
 	state=voyage.status()
@@ -112,10 +168,12 @@ func _sync() -> void:
 	settings.derelict=state.story=="ghost"
 	settings.float_returned=state.float_back
 	settings.held=state.event in ["held_level","sky_ring"] or settings.harbor and state.ending!=""
-	world.set_conditions(settings)
 	if str(state.skipper)!=last_skipper:
+		if not state.departure_position.is_empty():
+			world.sim.water_position=Vector2(state.departure_position[0], state.departure_position[1])
 		world.restore_heading(float(state.get("heading",state.course)))
 		last_skipper=str(state.skipper)
+	world.set_conditions(settings)
 	_set_controls()
 	instruments=world.read_instruments()
 	var sheltered: bool=world.view_inside
@@ -131,7 +189,7 @@ func _process(delta: float) -> void:
 		if world.process_mode != Node.PROCESS_MODE_DISABLED:
 			world.process_mode=Node.PROCESS_MODE_DISABLED
 		return
-	if suspended: return
+	if suspended or voyage.busy: return
 	if interface.mode=="sail" and interface.physical_station=="helm":
 		var key:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
 		if key!=keyboard_turn:
@@ -140,7 +198,7 @@ func _process(delta: float) -> void:
 	elif keyboard_turn!=0:
 		keyboard_turn=0
 		steer(0)
-	elif interface.mode!="instrument" and sheet_preview>=0:
+	if interface.mode!="instrument" and sheet_preview>=0:
 		sheet_preview=-1
 		_set_controls()
 	poll+=delta
@@ -153,8 +211,12 @@ func _process(delta: float) -> void:
 	if absf(manual)>0.01:
 		voyage.set_helm(float(state.trim),live_course,false)
 	voyage.s.heading=live_course
+	var mark_notice:String=voyage.observe_departure(world.sim.water_position)
+	if not mark_notice.is_empty(): interface.notify_watch(mark_notice)
 	voyage.watch(elapsed,{"speed_knots":live_speed,"heading":live_course,
 		"track_speed_knots":instruments.track_speed_knots,"track_heading":instruments.track_heading})
+	if state.event!="moved_overnight" and voyage.s.event=="moved_overnight":
+		_relocate_after_jump(state.true_lat,state.true_lon)
 	_sync()
 	if not str(state.event).is_empty() and alerted!=str(state.event)+str(state.day) and interface.mode=="sail":
 		alerted=str(state.event)+str(state.day)
@@ -169,4 +231,4 @@ func _notification(what: int) -> void:
 		if is_instance_valid(world): world.process_mode=Node.PROCESS_MODE_DISABLED
 	elif what in [NOTIFICATION_APPLICATION_RESUMED,NOTIFICATION_APPLICATION_FOCUS_IN]:
 		suspended=false
-		if is_instance_valid(world): world.process_mode=Node.PROCESS_MODE_INHERIT
+		if is_instance_valid(world): pause_watch(voyage.busy)

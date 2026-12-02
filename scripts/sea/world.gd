@@ -44,6 +44,7 @@ const DECK_ROUTE:=["aft_step","duck","under_boom","deck","mast","fore_step","bow
 const STATION_ROUTE:={"helm":0,"home":0,"drains":0,"deck":3,"mast":4,"sight":3,"bow":6}
 const REMOTE_VIEWS:=["title","exterior","golondrina"]
 
+var departure_marks := preload("res://scripts/sea/departure_marks.gd").new()
 var sim := Sailing.new()
 var camera:=Camera3D.new()
 var hull:=Node3D.new()
@@ -86,8 +87,20 @@ var coastal:=true
 var home:=false
 var coast_origin:=Vector2.ZERO
 var bow_wash:=BowWash.new()
-var wake_timer:=0.0
-var wake_history:=PackedVector4Array()
+# Keep the same bounded shader upload on mobile. Roughly half a minute of water
+# remains astern, and only the newest segment follows the moving transom.
+const WAKE_POINTS := 30
+const WAKE_INTERVAL := 1.
+const WAKE_LIFE := 28.
+class WakeSample:
+	var stern:Vector2
+	var time:float
+	var distance:float
+	var strength:float
+
+var wake_timer:=0.
+var wake_fades_at:=0.
+var wake_history:Array[WakeSample]=[]
 var wake_points:=PackedVector4Array()
 var momentary_lights:=false
 var damage:=0.0
@@ -149,6 +162,8 @@ func _ready()->void:
 	coast=FALMOUTH.instantiate()
 	add_child(coast)
 	coast.scale=Vector3(1.4,1.4,1.4)
+	add_child(departure_marks)
+	departure_marks.hide()
 	add_child(activity)
 	activity.build()
 	_build_boat()
@@ -219,7 +234,7 @@ func _build_sea()->void:
 	for section:Vector4 in Sailing.HULL_STATIONS:
 		sections.append(Vector3(section.x,section.y,section.z))
 	sea_mat.set_shader_parameter("deck_sections",sections)
-	wake_points.resize(30)
+	wake_points.resize(WAKE_POINTS)
 	sea.material_override=sea_mat
 	sea.extra_cull_margin=15
 	sea.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -518,7 +533,8 @@ func set_conditions(data:Dictionary)->void:
 		elif repairs.get("mast","")==mast_record[5]:polar_loss=float(mast_record[8])
 		sim.sail_factor/=polar_loss
 	if not mounted: return
-	if home!=prior_home or (stamp_day!=int(c.get("day",1)) and departure):
+	var cast_off_credits:=str(c.get("ending",""))=="credits" and boat_name=="Meridian"
+	if (home and not prior_home) or (stamp_day!=int(c.get("day",1)) and (departure or cast_off_credits)):
 		_place_coast()
 	stamp_day=int(c.get("day",1))
 	coast.visible=coastal and not view_inside
@@ -530,7 +546,7 @@ func set_conditions(data:Dictionary)->void:
 	sky_mat.set_shader_parameter("sky_ring",1. if final_calm else 0.)
 	var encounter_id:=str(c.get("encounter",""))
 	if bool(c.get("derelict",false)) or event=="golondrina" or station=="golondrina":encounter_id="golondrina"
-	activity.set_activity(encounter_id,event,momentary_lights,sim.heading)
+	activity.set_activity(encounter_id,event,momentary_lights,sim)
 	var shape:="%s|%s|%s|%s|%s" % [broken_mast,c.get("prop_lost",false),c.get("vane_lost",false),c.get("float_returned",false) or event=="float_returned",str(repairs)]
 	if shape!=last_shape:
 		last_shape=shape
@@ -609,24 +625,56 @@ func reset_passage()->void:
 	if not mounted:return
 	_pose_hull()
 	activity.maneuver=""
-	activity.set_activity("","",false,sim.heading)
+	activity.set_activity("","",false,sim)
 	_update_wake()
 	set_station("helm")
 	_place_coast()
+
+# Rebase the local sea after a passage jump. Old sightings stay in the water
+# we sailed through, and the next watch starts with metre-scale mesh coordinates.
+func advance_water(distance:Vector2,elapsed_seconds:float=0.)->void:
+	activity.water_anchor+=activity.water_velocity*elapsed_seconds
+	var next:=sim.water_position+distance
+	if next.length()<350.:
+		sim.water_position=next
+	else:
+		activity.water_anchor-=next
+		coast_origin-=next
+		sim.water_position=Vector2.ZERO
+	sim.depth_history_valid=false
+	bow_wash.reset()
+	wake_history.clear()
+	sea_mat.set_shader_parameter("wake_count",0)
 
 func restore_heading(deg:float)->void:
 	sim.heading=fposmod(deg,360.)
 	sim.course=sim.heading
 	sim.yaw_rate=0.
 	camera_snap=true
-	if mounted and coastal: _place_coast()
 
 func _place_coast()->void:
-	var bearing:=deg_to_rad(sim.heading)
+	var berth:=home or str(conditions.get("ending",""))=="credits"
+	var cast_off:=SeaBook.position_at(0.)
+	var bearing:=deg_to_rad(sim.heading if berth else float(cast_off.bearing))
 	var forward:=Vector2(sin(bearing),-cos(bearing))
 	var right:=Vector2(cos(bearing),sin(bearing))
-	coast_origin=sim.water_position + forward*(34. if home else 125.) - right*(46. if home else 111.)
-	coast.rotation.y=-bearing+(.45 if home else 1.18)
+	if berth:
+		coast_origin=sim.water_position+forward*34.-right*46.
+	else:
+		# The harbor has a chart position. Resuming offshore or facing back
+		# towards town must show it at the same range and on the same shore.
+		var from_port:=Vector2.ZERO
+		var pilotage:Array=conditions.get("departure_position",[])
+		if pilotage.size()==2:
+			from_port=Vector2(pilotage[0],pilotage[1])
+		elif conditions.has("true_lat") and conditions.has("true_lon"):
+			var north:float=conditions.true_lat-cast_off.lat
+			var east:=wrapf(float(conditions.true_lon)-float(cast_off.lon),-180.,180.)*cos(deg_to_rad(cast_off.lat))
+			from_port=Vector2(east,-north)*60.*1852.
+		coast_origin=sim.water_position-from_port+forward*125.-right*111.
+	var local:=coast_origin-sim.water_position
+	coast.position=Vector3(local.x,-.12,local.y)
+	coast.rotation.y=-bearing+(.45 if berth else 1.18)
 	quay.rotation.y=-bearing
 
 func set_station(id:String)->void:
@@ -719,7 +767,7 @@ func respond_to(id:String)->void:
 			reaction_time=0.
 			activity.observe_maneuver(id,sim.heading)
 		"board":
-			activity.set_activity("golondrina","",false,sim.heading)
+			activity.set_activity("golondrina","",false,sim)
 			set_station("golondrina")
 		"turn_lights":
 			look_offset=Vector2.ZERO
@@ -822,45 +870,60 @@ func _physics_process(delta:float)->void:
 	sea_mat.set_shader_parameter("wind_strength",sim.true_wind_kn/15.)
 	var bearing:=deg_to_rad(sim.heading)
 	sea_mat.set_shader_parameter("bow",Vector2(sin(bearing),-cos(bearing)))
-	sea_mat.set_shader_parameter("speed",sim.speed)
 	sky_mat.set_shader_parameter("clock",t)
 	var coast_delta:=coast_origin-sim.water_position
 	coast.position=Vector3(coast_delta.x,-.12,coast_delta.y)
+	departure_marks.follow_sea(sim, not view_inside and not conditions.get("departure_position", []).is_empty())
 	activity.advance(delta,hull,sim,sky_night)
 	bow_wash.tick(minf(delta,1./30.),sim,hull.transform,sky_night,str(conditions.get("event",""))=="moved_overnight")
 	_update_wake()
 
 func _update_wake()->void:
-	if sim.held or str(conditions.get("event",""))=="moved_overnight":
+	if sim.held or sim.flat_ring or str(conditions.get("event",""))=="moved_overnight":
 		wake_history.clear()
+		sea_mat.set_shader_parameter("speed",0.)
 		sea_mat.set_shader_parameter("wake_count",0)
 		return
-	# Sample the stern in ocean coordinates, so a turn leaves a curved track in the sea.
 	var heading:=deg_to_rad(sim.heading)
-	var stern:=sim.water_position+Vector2(-sin(heading),cos(heading))*4.43*sim.length_scale
+	var stern_offset:=Vector2(-sin(heading),cos(heading))*4.22*sim.length_scale
+	var stern:=sim.water_position+stern_offset
 	var distance:=sim.distance_nm*1852.
-	var strength:=smoothstep(.45,2.8,sim.speed)
+	var strength:=smoothstep(.23,3.05,sim.speed)
+	sea_mat.set_shader_parameter("speed",sim.speed)
+	if not wake_history.is_empty() and stern.distance_squared_to(wake_history[0].stern)>625.:
+		wake_history.clear()
+	while not wake_history.is_empty() and sim.elapsed-wake_history[-1].time>=WAKE_LIFE:
+		wake_history.pop_back()
+	if strength>.002:
+		wake_fades_at=sim.elapsed+WAKE_LIFE
+	elif sim.elapsed>=wake_fades_at:
+		wake_history.clear()
+	if strength>.002 or not wake_history.is_empty():
+		if wake_history.is_empty() or sim.elapsed>=wake_timer:
+			# Record slack water too, so fresh foam cannot fill in a gap after a lull.
+			var sample:=WakeSample.new()
+			sample.stern=stern
+			sample.time=sim.elapsed
+			sample.distance=distance
+			sample.strength=strength
+			wake_history.push_front(sample)
+			if wake_history.size()>=WAKE_POINTS:wake_history.pop_back()
+			wake_timer=sim.elapsed+WAKE_INTERVAL
+
 	var count:=0
-	var bounds:=Rect2(stern-sim.water_position-Vector2(2.,2.),Vector2(4.,4.))
-	if strength>.005:
-		wake_points[0]=Vector4(stern.x-sim.water_position.x,stern.y-sim.water_position.y,0.,strength)
-		count=1
-		if sim.elapsed>=wake_timer:
-			wake_timer=sim.elapsed+.54
-			wake_history.insert(0,Vector4(stern.x,stern.y,sim.elapsed,distance))
-			if wake_history.size()>29: wake_history.resize(29)
-	while not wake_history.is_empty() and sim.elapsed-wake_history[-1].z>15.6:
-		wake_history.resize(wake_history.size()-1)
+	var bounds:=Rect2(stern_offset-Vector2.ONE*4.,Vector2.ONE*8.)
+	if strength>.002:
+		wake_points[count]=Vector4(stern_offset.x,stern_offset.y,0.,strength)
+		count+=1
 	for sample in wake_history:
-		var age:=sim.elapsed-sample.z
-		if count>0 and age<.055: continue
-		var fade:=1.-smoothstep(1.5,15.6,age)
-		var wake_strength:=maxf(strength,.72*smoothstep(.0,1.4,(distance-sample.w)/maxf(age,.1)))
-		var local:=Vector2(sample.x,sample.y)-sim.water_position
-		var length_behind:=distance-sample.w
-		var width:=Vector2.ONE*(2.3+length_behind*.39)
-		bounds=bounds.expand(local-width).expand(local+width)
-		wake_points[count]=Vector4(local.x,local.y,length_behind,wake_strength*fade)
+		var age:=sim.elapsed-sample.time
+		if count==1 and sample.stern.distance_squared_to(stern)<.024:continue
+		var length_behind:=maxf(0.,distance-sample.distance)
+		var local:=sample.stern-sim.water_position
+		var margin:=Vector2.ONE*(4.2+length_behind*.39)
+		bounds=bounds.expand(local-margin).expand(local+margin)
+		var fade:=1.-smoothstep(3.,WAKE_LIFE,age)
+		wake_points[count]=Vector4(local.x,local.y,length_behind,sample.strength*fade)
 		count+=1
 	if count>1:
 		sea_mat.set_shader_parameter("wake_points",wake_points)

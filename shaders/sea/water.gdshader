@@ -34,6 +34,7 @@ vec4 stern_wake(vec2 point) {
 	float strength = 0.;
 	float across = 0.;
 	vec2 crest_normal = vec2(0.);
+	vec2 track_aft = vec2(0.);
 	for (int i = 1; i < 30; i++) {
 		if (i >= wake_count) break;
 		vec4 a = wake_points[i - 1];
@@ -54,24 +55,43 @@ vec4 stern_wake(vec2 point) {
 			strength = mix(a.w, b.w, t);
 			if (i == 1) strength *= smoothstep(-.55, .12, u * sqrt(length_sq));
 			if (i == wake_count - 1) strength *= 1. - smoothstep(.78, 1.1, u);
-			crest_normal = side * sign(across) - aft * .34;
+			crest_normal = side * sign(across) - aft * .33;
+			track_aft = aft;
 		}
 	}
-	float lean = sign(across) * 1.1;
-	float drift = (.07 * sin(travelled * 1.7 + lean + clock * .82) + .085 * sin(travelled * .57 - lean)) * smoothstep(.1, 2.7, travelled);
-	float arm = abs(across) - (.51 + travelled * .34) + drift;
-	float width = 1.06 + travelled * .036;
-	float packets = .68 + .32 * sin(travelled * .92 + lean + clock * .46);
-	float envelope = (1. - smoothstep(.43, width, abs(arm + .30))) * strength * packets;
-	float phase = arm * 4.4;
-	float trough_width = .67 + travelled * .033;
-	float trough = (1. - smoothstep(.04, trough_width, abs(across))) * strength;
-	float height = cos(phase) * .155 * envelope - trough * .087;
-	vec2 slope = crest_normal * (-sin(phase) * .682 * envelope);
-	float t = clamp((abs(across) - .04) / (trough_width - .04), 0., 1.);
-	slope += normalize(crest_normal + vec2(.0001)) * (.522 * t * (1. - t) * strength / (trough_width - .04));
-	float crest = smoothstep(.65, 1., cos(phase)) * envelope * smoothstep(-1.4, -.14, arm);
-	return vec4(height, slope, crest + trough * .23);
+	if (strength < .001) return vec4(0.);
+	float flank = clamp(across, -1., 1.);
+	float beam = hull_scale.x;
+	float span = abs(across);
+	float decay = smoothstep(0., 8., travelled);
+	// The shoulders of the bow wave continue aft of the quarters. A second,
+	// lower crest and the transverse waves trail inside the diverging arms.
+	float rollers = sin(travelled * .78 - clock * .63 + flank * 1.34);
+	float swell = sin(travelled * .31 + flank * 2.1 + clock * .23);
+	float meander = decay * (.24 * rollers + .37 * swell);
+	float arm = span - (3.04 * beam + travelled * .33) + meander;
+	float width = 1.15 + travelled * .022;
+	float lip = exp(-arm * arm / (width * width * .48));
+	float hollow = arm + width * .94;
+	float back = exp(-hollow * hollow / (width * width * .66));
+	float packets = .72 + .19 * rollers + .09 * swell;
+	float height = (.24 * lip - .11 * back) * packets;
+	float derivative = (-1.00 * arm * lip + .33 * hollow * back) / (width * width) * packets;
+	float train_phase = travelled * 1.23 - span * .54 + meander * .72;
+	float inner = 1. - smoothstep(-2.8, -.15, arm);
+	float wash_width = .94 * beam + .063 * travelled;
+	float core = 1. - smoothstep(.16 * wash_width, wash_width * 1.47, span);
+	float train = inner * smoothstep(.25, 4.5, travelled);
+	height += (.082 * sin(train_phase) * train - .069 * core);
+	vec2 slope = crest_normal * derivative + .082 * cos(train_phase) * train * (track_aft * 1.05 - .54 * crest_normal);
+	float breaker = lip * (.20 + .84 * packets) * (1. - .22 * decay) + back * .26;
+	breaker += train * smoothstep(.34, .96, sin(train_phase)) * .34;
+	// Air entrained in the turbulent centre persists as wandering streaks.
+	float eddy = sin(travelled * 1.07 + flank + clock * .35 + sin(travelled * .57));
+	float braid = span - (.52 + travelled * .052) * (.78 + .31 * eddy);
+	float stream = exp(-braid * braid / (.24 + travelled * .035));
+	float bubbles = (core * .53 + stream * .47) * (1. - smoothstep(9., 60., travelled));
+	return vec4(height * strength, slope * strength, min(1., breaker + bubbles) * strength);
 }
 
 void vertex() {
@@ -163,13 +183,30 @@ void fragment() {
 	vec3 n=normalize(vec3(-slope.x,1.,-slope.y));
 	NORMAL=normalize((VIEW_MATRIX*vec4(n,0.)).xyz);
 
-	float along=dot(local,bow)/hull_scale.y;
-	float cross_ship=abs(dot(local,vec2(-bow.y,bow.x)));
-	float chine=clamp((4.4-along)*.33,.05,1.47);
-	float bow_wave=(1.-smoothstep(.03,.41,abs(cross_ship-chine)))*smoothstep(-4.,.0,along)*(1.-smoothstep(4.1,4.5,along));
-	float foam_grain=detail*.76+crossing*.24+.033*sin(phase.x)+.021*sin(phase.z);
-	float streaks=smoothstep(.234,.350,foam_grain);
-	float wake_foam=wake.w*streaks*.84+bow_wave*smoothstep(.45,2.65,speed)*streaks*.60;
+	float bow_wave=0.;
+	if (range_m<8. && speed>.25) {
+		// Water piling up at the stem peels away from each side of the hull.
+		// These shoulders reach the stern wave at the quarters.
+		float from_bow=4.20-dot(local,bow)/hull_scale.y;
+		float cross_ship=abs(dot(local,vec2(-bow.y,bow.x)));
+		float shoulder=hull_scale.x*(.11+3.06*(1.-exp(-max(0.,from_bow)*.35)));
+		float along_hull=smoothstep(-.15,.65,from_bow)*(1.-smoothstep(8.4,9.2,from_bow));
+		float edge=cross_ship-shoulder;
+		bow_wave=exp(-edge*edge/(.095+max(0.,from_bow)*.033))*along_hull*smoothstep(.25,3.0,speed);
+	}
+	float aeration=clamp(wake.w+bow_wave*.90,0.,1.);
+	float wake_foam=0.;
+	float streaks=0.;
+	if (aeration>.002) {
+		// Uneven mats of bubbles clear into green water between the white ribbons.
+		// The grain rides on the water so the trail slips past the hull at speed.
+		float foam_grain=detail*.66+crossing*.34+.029*sin(phase.x)+.024*sin(phase.z);
+		streaks=smoothstep(.203,.345,foam_grain);
+		float cells=.48*sin(phase.x+.85*sin(phase.z))+.34*sin(phase.y+gusts.z*1.6)+.18*sin(phase.w);
+		float lace=(1.-smoothstep(.07,.48,abs(cells)))*resolved;
+		float coverage=smoothstep(.22,.97,aeration*(.89+.18*gusts.z)+.15*(streaks-.44));
+		wake_foam=coverage*(.15+.42*streaks+.29*lace+.10*(.5+.5*gusts.z));
+	}
 	float spilling=smoothstep(.29,.70,length(large_slope)+crest_light*.12)*smoothstep(.50,.88,crest_light);
 	float parcels=smoothstep(.195,.32,crossing+.054*sin(phase.x)+.026*sin(phase.y));
 	float whitecap=spilling*parcels*smoothstep(.62,1.5,wind);
@@ -205,6 +242,7 @@ void fragment() {
 	// filtered reflected sky, sun, Smith masking and Schlick-GGX highlight.
 	vec3 through=deep_color*(.42+.76*crest_light)*(1.-lee*.47);
 	through*=clamp(1.+wake.x*2.5,.73,1.26);
+	through+=vec3(.032,.104,.105)*aeration*(.52+.48*streaks)*(1.-night*.90);
 	// The thinnest sunlit lips scatter a little skylight back through the water.
 	float lip=smoothstep(.28,.78,crest_light)*(.22+.78*smoothstep(.03,.52,dot(n,sun_dir)))*(1.-lee*.65);
 	through+=vec3(.043,.053,.060)*lip*(1.-night*.88);

@@ -22,7 +22,11 @@ var observation := {}
 var observing_state := {}
 var measurement_scores: Array[float]=[]
 var day := 1
-var previous_knock := 0.0
+const RADIO_MEMORIES := ["WEATHER", "RACE NET", "TIME"]
+const RADIO_MHZ := [8.040, 8.294, 10.000]
+var radio_weather := ""
+var radio_time := ""
+var reef_gripped := false
 var turns_needed := 1
 
 func setup(skill: String, action: String, state: Dictionary, telemetry: Dictionary) -> void:
@@ -35,14 +39,15 @@ func setup(skill: String, action: String, state: Dictionary, telemetry: Dictiona
 			target = clampf(telemetry.get("ideal_sheet", 0.46), 0.08, 0.94)
 			value = state.get("trim", 0.5)
 		"vane":
-			target = fposmod(state.get("course", 178.0), 360.0) / 360.0
-			value = fposmod(target + 0.22, 1.0)
+			var course: float = state.get("course", 178.0)
+			var heading: float = telemetry.get("heading", state.get("heading", course))
+			target = fposmod(heading, 360.0) / 360.0
+			value = fposmod(course, 360.0) / 360.0 if state.get("vane", false) else target
 		"radio":
-			target = clampf(0.25 + fposmod(day * 0.119, 0.56), 0.1, 0.91)
-			value = maxf(0.05, target - 0.21)
-		"timer":
-			target = 0.66 if "long" in action or "heave" in action else 0.3333
-			value = 0.0
+			target = 0.5
+			value = target
+			radio_weather = "%s  /  %d kn  /  %d hPa" % [state.get("weather", "Sea report"), roundi(state.get("wind_knots", 0.0)), roundi(state.get("pressure", 1013))]
+			radio_time = "At the tone  /  " + str(Sights.working(state, "current").chronometer)
 		"sight":
 			observing_state=state.duplicate(false)
 			observation=Sights.working(observing_state,action)
@@ -52,6 +57,8 @@ func setup(skill: String, action: String, state: Dictionary, telemetry: Dictiona
 		"reef","repair":
 			value = 0.0
 			target = 1.0
+	accessibility_name = {"radio":"HF receiver", "vane":"Vane bearing", "trim":"Mainsheet winch"}.get(kind, kind.capitalize())
+	accessibility_description = instruction()
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	focus_mode = Control.FOCUS_ALL
 	custom_minimum_size = Vector2(380, 202)
@@ -60,21 +67,21 @@ func setup(skill: String, action: String, state: Dictionary, telemetry: Dictiona
 func instruction() -> String:
 	match kind:
 		"trim": return "Turn the winch until the ribbons fly together. Drag below it to ease."
-		"vane": return "Turn the pointer to the amber course mark."
+		"vane": return "Choose the heading the vane will hold. The amber dot marks your heading when you opened the dial."
 		"sight": return ("Touch each star to the horizon." if star_sight else "Slide the drum until the Sun’s lower edge touches the horizon.")
-		"radio": return "Slide the dial for the strongest signal."
-		"timer": return "Wind the timer to the amber mark."
-		"reef": return "Pull each line from its top mark down to the cleat."
+		"radio": return "Select a receiver memory. Moira takes the roll call on the race net."
+		"reef": return "Lift each line clear of its cleat and ease it back up." if variant == "unreef" else "Haul each lit line down to its cleat."
 		"repair": return "Tap the four marked points in order."
 	return "Adjust the instrument and take a reading."
 
 func confirm_word() -> String:
-	return {"trim":"Make fast", "vane":"Engage vane", "radio":"Open squelch", "sight":"Take reading", "timer":"Set alarm", "reef":"Tie off", "repair":"Finish work"}.get(kind, "Finish")
+	return {"trim":"Make fast", "vane":"Engage vane", "radio":"Copy fleet schedule", "sight":"Take reading", "reef":"Tie off", "repair":"Finish work"}.get(kind, "Finish")
 
 func quality() -> float:
 	if kind in ["repair","reef"]:
 		return float(step)/4.0 if kind == "repair" else float(step)/3.0
-	if kind == "vane": return clampf(1.0-absf(wrapf(target-value,-0.5,0.5))*11.0,0,1)
+	if kind == "vane": return 1.0
+	if kind == "radio": return 1.0 if roundi(value * 2) == 1 else 0.0
 	return clampf(1.0 - absf(target-value)*2.65, 0, 1)
 
 func result_quality() -> float:
@@ -83,7 +90,7 @@ func result_quality() -> float:
 	return total/(measurement_scores.size()+1)
 
 func can_finish() -> bool:
-	return quality() >= (0.93 if kind in ["repair","reef"] else 0.55)
+	return kind in ["vane", "trim"] or quality() >= (0.93 if kind in ["repair","reef"] else 0.55)
 
 func more_readings() -> bool:
 	if kind != "sight" or turns_needed <= 1:
@@ -98,7 +105,14 @@ func more_readings() -> bool:
 
 func nudge(amount: float) -> void:
 	if kind == "repair" or kind == "reef":
+		reef_gripped = false
 		_increment()
+	elif kind == "radio":
+		value = posmod(roundi(value * 2) + int(signf(amount)), RADIO_MEMORIES.size()) * 0.5
+		_changed()
+	elif kind == "vane":
+		value = fposmod(value + amount, 1.0)
+		_changed()
 	else:
 		value = clampf(value + amount,0,1)
 		_changed()
@@ -110,6 +124,8 @@ func _increment() -> void:
 	_changed()
 
 func _changed() -> void:
+	if kind == "radio":
+		accessibility_description = RADIO_MEMORIES[roundi(value * 2)] + ". " + _transmission(roundi(value * 2))
 	adjusted.emit(value)
 	queue_redraw()
 
@@ -124,6 +140,13 @@ func _center() -> Vector2:
 func _work_point(index: int) -> Vector2:
 	return Vector2(size.x * (0.17 + 0.215*index), size.y * (0.4 if index%2 == 0 else 0.62))
 
+func _reef_start(index: int) -> Vector2:
+	return Vector2(size.x * (0.23 + index * 0.27), 143 if variant == "unreef" else 47)
+
+func _radio_key(index: int) -> Rect2:
+	var width := (size.x - 48) / 3.0
+	return Rect2(20 + index * (width + 4), size.y - 74, width, 49)
+
 func _gui_input(e: InputEvent) -> void:
 	if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
 		dragging = e.pressed
@@ -133,9 +156,18 @@ func _gui_input(e: InputEvent) -> void:
 			if kind == "repair" and step < 4 and last_at.distance_to(_work_point(step)) < 32:
 				_increment()
 			elif kind == "radio":
+				for i in RADIO_MEMORIES.size():
+					if _radio_key(i).has_point(last_at):
+						value = i * 0.5
+						_changed()
+						break
+			elif kind == "reef" and step < 3:
+				reef_gripped = last_at.distance_to(_reef_start(step)) <= 28
+			elif kind == "vane" and last_at.distance_to(_center()) > 20:
 				_move(last_at)
-			elif kind in ["timer","vane"] and last_at.distance_to(_center()) > 20:
-				_move(last_at)
+		else:
+			reef_gripped = false
+			queue_redraw()
 		accept_event()
 	elif e is InputEventMouseMotion and dragging:
 		_move(e.position)
@@ -157,16 +189,16 @@ func _move(at: Vector2) -> void:
 				value = clampf(value - turn*0.17, 0,1)
 			else:
 				value = clampf(value + delta.y/150.0,0,1)
-		"vane","timer":
+		"vane":
 			value = fposmod((at-_center()).angle() + PI/2.0,TAU)/TAU
 		"sight": value = clampf(value - delta.y/130.0 + delta.x/320.0,0,1)
-		"radio": value = clampf(inverse_lerp(30.0,size.x-30.0,at.x),0,1)
 		"reef":
-			if step < 3 and last_at.y < size.y*0.72 and at.y >= size.y*0.72 and previous_knock <= 0.0:
+			if reef_gripped and absf(at.x - _reef_start(step).x) > 38:
+				reef_gripped = false
+			var reached := at.y <= 55 if variant == "unreef" else at.y >= 135
+			if reef_gripped and reached:
+				reef_gripped = false
 				_increment()
-				previous_knock = 1.0
-			if at.y < size.y*0.35:
-				previous_knock = 0.0
 	last_at = at
 	_changed()
 
@@ -178,7 +210,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ONE,size-Vector2.ONE*2),Color("#566972"),false,1)
 	draw_line(Vector2(5,3),Vector2(size.x-5,3),Color("#849393"),1)
 	draw_line(Vector2(4,size.y-4),Vector2(size.x-4,size.y-4),Color("#061822"),3)
-	if kind in ["trim","vane","timer","sight"]:
+	if kind in ["trim","vane","sight"]:
 		var x:=size.x*0.555
 		draw_line(Vector2(x,23),Vector2(x,size.y-23),Color("#4e6370"),1)
 	for xx in [8.0,size.x-8]:
@@ -223,14 +255,10 @@ func _draw_dial() -> void:
 				var end := start+Vector2.from_angle(spread * (-1 if i == 0 else 1))*68
 				draw_line(start,end,BRASS if i == 0 else WHITE,3,true)
 			_txt(Vector2(x,147),"%d%% eased" % roundi(value*100),25,WHITE,S.OSD)
-		"timer":
-			_txt(Vector2(x,53),"TIMER",17)
-			_txt(Vector2(x,105),"%02d min" % roundi(value*60),35,WHITE,S.OSD)
-			_txt(Vector2(x,146),"Mark  %d min" % roundi(target*60),17,BRASS)
 		_:
 			_txt(Vector2(x,53),"WIND VANE",17)
-			_txt(Vector2(x,105),"%03d°" % roundi(value*360),35,WHITE,S.OSD)
-			_txt(Vector2(x,146),"Course %03d°" % roundi(target*360),17,BRASS)
+			_txt(Vector2(x,105),"%03d°" % posmod(roundi(value*360),360),35,WHITE,S.OSD)
+			_txt(Vector2(x,146),"At helm  %03d°" % posmod(roundi(target*360),360),17,BRASS)
 
 func _draw_sight() -> void:
 	var mid := _center()
@@ -254,37 +282,48 @@ func _draw_sight() -> void:
 	_txt(Vector2(x,123),("Star %d of 3" % (4-turns_needed)) if star_sight else "Lower limb",17,BRASS)
 	_txt(Vector2(x,152),str(observation.get("chronometer","")),18,WHITE,S.OSD)
 
+func _transmission(station: int) -> String:
+	match station:
+		0: return radio_weather
+		1: return "“All stations, Falmouth. Stand by for the list.”"
+		_: return radio_time
+
 func _draw_radio() -> void:
-	var start := Vector2(30,130)
-	var w := size.x - 60
-	draw_rect(Rect2(23,25,size.x-46,74),Color("#0a1920"))
-	for column in 11:
-		var grid_x:=30.0+column*(size.x-60.0)/10.0
-		draw_line(Vector2(grid_x,29),Vector2(grid_x,95),Color("#223b42"),1)
-	for yy in [44,62,80]: draw_line(Vector2(28,yy),Vector2(size.x-28,yy),Color("#223b42"),1)
-	for i in 76:
-		var x := 30.0 + i*w/75.0
-		var h := (1.0-quality())*12.0 + 1.0
-		var wave := sin(i*1.7+t*8.5)*cos(i*0.43+t*2)*h + sin(i*0.33+t*3)*quality()*14
-		draw_line(Vector2(x,62),Vector2(x,62+wave),S.CYAN,2)
-	draw_line(start,start+Vector2.RIGHT*w,GRID,1)
-	for i in 41:
-		var x := 30.0 + w*i/40
-		draw_line(Vector2(x,130),Vector2(x,118 if i%5==0 else 124),WHITE,1)
-	var tuned := 30+w*value
-	draw_line(Vector2(tuned,106),Vector2(tuned,138),BRASS,4)
-	_txt(Vector2(30,166),"HF   %.3f MHz" % (8.1+value*0.3),18,WHITE,S.DIGITAL)
-	_txt(Vector2(size.x-159,166),"S  %d/9" % int(quality()*9),22,BRASS,S.OSD)
+	var station := clampi(roundi(value * 2), 0, RADIO_MEMORIES.size() - 1)
+	draw_rect(Rect2(20, 17, size.x - 40, 94), Color("#0b1b23"))
+	_txt(Vector2(30, 41), "HF   %.3f MHz" % RADIO_MHZ[station], 19, S.CYAN, S.DIGITAL)
+	_txt(Vector2(30, 70), _transmission(station), 17, WHITE, S.HEAD)
+	var width := size.x - 60
+	var trace := PackedVector2Array()
+	for i in 96:
+		var seconds := t + i * 0.012
+		var envelope := maxf(0, sin(seconds * 5.3) * cos(seconds * 2.1))
+		if station == 2: envelope = 1.0 if fposmod(seconds, 1.0) < 0.12 else 0.0
+		trace.append(Vector2(30 + width * i / 95.0, 92 + sin(seconds * 153) * (1.0 + 8.0 * envelope)))
+	draw_polyline(trace, S.CYAN, 1.5, true)
+	for i in RADIO_MEMORIES.size():
+		var key := _radio_key(i)
+		draw_rect(key, BRASS if i == station else PLATE)
+		var color := BACK if i == station else WHITE
+		draw_string(S.HEAD, key.position + Vector2(0, 30), RADIO_MEMORIES[i], HORIZONTAL_ALIGNMENT_CENTER, key.size.x, 19, color)
 
 func _draw_rope() -> void:
 	for i in 3:
-		var x := size.x*(0.23+i*0.27)
-		draw_line(Vector2(x,40),Vector2(x,143),GRID,4,true)
-		draw_circle(Vector2(x,47),12,BRASS if step>i else PLATE,true,-1,true)
-		draw_arc(Vector2(x,47),12,0,TAU,32,BRASS,2,true)
-		draw_line(Vector2(x-15,144),Vector2(x+15,144),BRASS,6,true)
-		_txt(Vector2(x-8,173),str(i+1),15)
-	_txt(Vector2(20,22),"REEF   /   %d OF 3" % step,17)
+		var start := _reef_start(i)
+		var head := Vector2(start.x, 47)
+		var cleat := Vector2(start.x, 143)
+		var tail := start
+		if i < step: tail = head if variant == "unreef" else cleat
+		elif i == step and reef_gripped: tail.y = clampf(last_at.y, head.y, cleat.y)
+		var active := i == step
+		draw_line(head, cleat, GRID, 2, true)
+		draw_line(head, tail, WHITE, 5, true)
+		draw_circle(tail, 12, BRASS if active else PLATE, true, -1, true)
+		draw_arc(tail, 12, 0, TAU, 32, BRASS, 2, true)
+		draw_line(cleat - Vector2(15, 0), cleat + Vector2(15, 0), BRASS, 6, true)
+		_txt(Vector2(head.x - 8, 173), str(i + 1), 15)
+	var operation := "SHAKE OUT REEF" if variant == "unreef" else "REEF"
+	_txt(Vector2(20, 22), "%s   /   %d OF 3" % [operation, step], 17)
 
 func _draw_seam() -> void:
 	_txt(Vector2(22,33),"REPAIR   /   %d OF 4" % step,17,BRASS)
