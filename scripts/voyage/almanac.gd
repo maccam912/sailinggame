@@ -32,7 +32,7 @@ const WEATHER := {
 	"Long swell":[12,1014,"The boat rises and falls in a long, empty swell. The next crest takes its time getting here."]
 }
 const ENCOUNTERS := {
-	"flying_fish":["Flying fish","A silver fish in the scupper. The deck is five feet above the water."],
+	"flying_fish":["Flying fish","A silver fish in the scupper. The bow is a metre above the water."],
 	"dolphins":["Bow riders","Two pale outlines in the bow wave. Each turn leaves a green trail of plankton."],
 	"plankton":["A luminous wake","The water coming off the rudder glitters. A bucketful glows when you stir it."],
 	"ship":["Crossing lights","A white masthead light above a red sidelight moves across the bow. The bearing is changing."],

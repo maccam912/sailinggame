@@ -153,7 +153,8 @@ func _process(delta: float) -> void:
 	if absf(manual)>0.01:
 		voyage.set_helm(float(state.trim),live_course,false)
 	voyage.s.heading=live_course
-	voyage.watch(elapsed,{"speed_knots":live_speed,"heading":live_course})
+	voyage.watch(elapsed,{"speed_knots":live_speed,"heading":live_course,
+		"track_speed_knots":instruments.track_speed_knots,"track_heading":instruments.track_heading})
 	_sync()
 	if not str(state.event).is_empty() and alerted!=str(state.event)+str(state.day) and interface.mode=="sail":
 		alerted=str(state.event)+str(state.day)

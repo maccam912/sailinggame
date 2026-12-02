@@ -4,13 +4,11 @@ extends RefCounted
 const KNOT := 0.514444
 const RHO := 1025.0
 const GRAVITY := 9.81
-const WAVE_X := Vector4(.287,-.512,.884,.455)
-const WAVE_Z := Vector4(.958,.859,-.468,.890)
-const WAVE_K := Vector4(.172,.315,.668,1.193)
-const WAVE_OMEGA := Vector4(1.299,1.758,2.560,3.421)
-const BASE_AMPLITUDE := Vector4(.69,.39,.200,.100)
-const WAVE_SHARPNESS := Vector4(.095,.12,.145,.16)
-const WAVE_PHASE := Vector4(.4, 1.8, .6, 2.3)
+# Two swell trains and two local wind waves. Deep water dispersion is omega² = gk.
+const WAVE_OMEGA := Vector4(TAU/12.8, TAU/8.6, TAU/5.4, TAU/3.1)
+const WAVE_K := WAVE_OMEGA*WAVE_OMEGA/GRAVITY
+const WAVE_SHARPNESS := Vector4(.045,.07,.12,.13)
+const WAVE_PHASE := Vector4(.4,1.8,.6,2.3)
 
 var wind_kn := 14.0
 var wind_from := 288.0
@@ -25,9 +23,21 @@ var vane_factor := 1.0
 var engine := false
 var held := false
 var heaving_to := false
-var wave_scale := .9
-var swell := .9
 var target_wind := 14.0
+var gustiness := .18
+var wind_sample := 0.
+var wind_noise := FastNoiseLite.new()
+var true_wind_kn := 14.
+var true_wind_from := 288.
+var wind_sea_exposure := 1.
+var swell_height := 1.1
+var swell_from := 296.
+var swell_heading := 0.
+var chop_heading := 0.
+var wave_x := Vector4.ZERO
+var wave_z := Vector4.ZERO
+var wave_phase := WAVE_PHASE
+var wave_amplitude := Vector4.ZERO
 var flat_ring:=false
 var heading := 208.0
 var speed := 1.55
@@ -50,7 +60,9 @@ var side_of_boom := 1.0
 var actual_tiller := 0.0
 var sail_area_unreefed:=48.5
 var length_scale:=1.0
-var boat_mass := 5400.0
+var beam_scale:=1.0
+var boat_mass := 0.
+var hull_speed := 0.
 # Height of the loaded waterline above the Blender hull origin.
 var load_waterline := 0.0
 var wave_slope_response := 0.0
@@ -104,7 +116,7 @@ var hydrostatic_pitch:=0.
 var effective_sail_areas:=Vector3.ZERO
 var is_cutter:=true
 # The combined ballast, structure and voyage stores lie below the loaded line.
-const CG_Y:=-.06
+const CG_Y:=-.17
 const KEEL_BOTTOM_Y:=-1.55
 # The lower moulded strakes and sheer follow tools/blender_fleet.py, in Godot
 # axes. The centimetre-scale decorative bands near the gunwale are merged.
@@ -119,11 +131,14 @@ const SECTION_POINTS := HALF_SECTION * 2 + 1
 
 func _init()->void:
 	fit_hull("Meridian")
+	wind_noise.frequency=.025
+	wind_noise.fractal_octaves=3
+	seed_weather()
 
 func moor()->void:
 	# Arrival relocates the vessel to the quay. Seed the new sheltered sea and
 	# then allow ordinary, held-vessel buoyancy to respond on subsequent steps.
-	wave_scale=swell
+	seed_weather()
 	heave=wave_at(water_position)-load_waterline
 	pitch=0.
 	roll=0.
@@ -153,8 +168,8 @@ func fit_hull(boat:String)->void:
 	bow_contact_starboard=Vector3.ZERO
 	var petrel:=boat=="Pétrel"
 	is_cutter=not petrel
-	length_scale=1.045 if petrel else 1.0
-	var beam_scale:=1.025 if petrel else 1.0
+	length_scale=(34. if petrel else 32.)*.3048/9.28
+	beam_scale=1.025 if petrel else 1.0
 	sail_area_unreefed=45.2 if petrel else 48.5
 	# Carry the passage's existing wave displacement through a hull change.
 	heave += load_waterline
@@ -162,16 +177,27 @@ func fit_hull(boat:String)->void:
 	heave -= load_waterline
 	# Deep-water orbital motion falls with exp(-k * depth). The first-order
 	# surge/leeway response samples the middle of the immersed hull and keel.
-	wave_slope_response=.30*exp(-WAVE_K.z*(load_waterline-KEEL_BOTTOM_Y)*.5)
+	wave_slope_response=.54*exp(-WAVE_K.z*(load_waterline-KEEL_BOTTOM_Y)*.5)
+	var bilge_depth:=.38 if petrel else .34
+	var waterline_ends:=Vector2(INF,-INF)
 	for station: Vector4 in HULL_STATIONS:
 		var beam := station.y * beam_scale
 		var sheer := station.z
-		var keel := station.w * .64 if station.w < 0. else station.w
-		var radii := PackedFloat32Array([0.,.30,.58,.80,.933,.977,1.])
+		var keel := station.w * bilge_depth if station.w < 0. else station.w
+		var radii := PackedFloat32Array([0.,.198,.383,.528,.616,.977,1.])
 		var heights := PackedFloat32Array([keel,keel*.89,keel*.55,.005+keel*.04,.07+keel*.04,sheer-.216,sheer])
 		for across in range(-HALF_SECTION, HALF_SECTION + 1):
 			var band := absi(across)
 			hull_points.append(Vector3(signi(across)*radii[band]*beam, heights[band], station.x*length_scale))
+	for index in range(HULL_STATIONS.size()-1):
+		var aft:=hull_points[index*SECTION_POINTS + HALF_SECTION]
+		var fore:=hull_points[(index+1)*SECTION_POINTS + HALF_SECTION]
+		if aft.y<=load_waterline and fore.y>load_waterline:
+			var end:=lerpf(aft.z,fore.z,inverse_lerp(aft.y,fore.y,load_waterline))
+			waterline_ends.x=minf(waterline_ends.x,end)
+		if aft.y<=load_waterline:
+			waterline_ends.y=maxf(waterline_ends.y,aft.z)
+	hull_speed=1.34*sqrt((waterline_ends.y-waterline_ends.x)/.3048)*KNOT
 	for station in HULL_STATIONS.size()-1:
 		for j in SECTION_POINTS-1:
 			var a := station*SECTION_POINTS+j
@@ -216,7 +242,7 @@ func fit_hull(boat:String)->void:
 	boat_mass=hydrostatic_force/GRAVITY
 	center_of_mass_z=-hydrostatic_pitch/hydrostatic_force
 	integrate_pressure(Basis.IDENTITY)
-	_fit_motion_inertia(HULL_STATIONS.size(),beam_scale)
+	_fit_motion_inertia(HULL_STATIONS.size())
 
 func _add_pressure_face(a:int,b:int,c:int)->void:
 	var p:=hull_points[a]
@@ -233,12 +259,12 @@ func _fit_keel()->void:
 	# The Blender keel is a tapered wedge which partly overlaps the bilge.
 	# Sample only the outward projection so shared volume is counted once.
 	const STRIPS:=8
-	const AFT:=2.85
-	const FORE:=-2.05
-	var dz:=(AFT-FORE)/STRIPS
+	var aft:=2.85*length_scale
+	var fore:=-2.05*length_scale
+	var dz:=(aft-fore)/STRIPS
 	for strip in STRIPS:
 		var fraction:=(strip+.5)/STRIPS
-		var z:=lerpf(AFT,FORE,fraction)
+		var z:=lerpf(aft,fore,fraction)
 		var width:=lerpf(.28,.08,fraction)
 		var bottom:=lerpf(KEEL_BOTTOM_Y,-.70,fraction)
 		var top:=bottom+1.15
@@ -267,7 +293,7 @@ func _waterplane_radius(station:int)->float:
 			return lerpf(inner.x,outer.x,(load_waterline-inner.y)/(outer.y-inner.y))
 	return 0.
 
-func _fit_motion_inertia(stations:int,beam_scale:float)->void:
+func _fit_motion_inertia(stations:int)->void:
 	var area:=0.
 	var pitch_area_moment:=0.
 	var roll_area_moment:=0.
@@ -336,18 +362,61 @@ func _pressure_weights(a:float,b:float,c:float)->Vector3:
 	clipped[corner]=weight-clipped[left]-clipped[right]
 	return clipped if one_wet else full-clipped
 
+func _weather_amplitudes() -> Vector4:
+	# Convert each sea's target significant height to two independent amplitudes.
+	# Longer wind waves carry more of the energy as the breeze builds.
+	var wind_height:=.0033*target_wind*target_wind*wind_sea_exposure
+	var wind_mix:=lerpf(.47,.91,smoothstep(7.,31.,target_wind))
+	return Vector4(.86*swell_height,.51*swell_height,wind_height*wind_mix,
+		wind_height*sqrt(1.-wind_mix*wind_mix))/sqrt(8.)
+
+func seed_weather() -> void:
+	wind_kn=target_wind
+	true_wind_kn=target_wind
+	true_wind_from=wind_from
+	swell_heading=deg_to_rad(swell_from)
+	chop_heading=deg_to_rad(wind_from)
+	wave_amplitude=_weather_amplitudes()
+	_point_wave_trains()
+
+func _point_wave_trains() -> void:
+	# Directions refer to where a train comes from. Preserve its phase at the
+	# hull when slowly rotating the wave vectors as the weather changes.
+	var bearings:=Vector4(swell_heading-.12,swell_heading+.27,chop_heading-.18,chop_heading+.34)
+	var next_x:=Vector4(-sin(bearings.x),-sin(bearings.y),-sin(bearings.z),-sin(bearings.w))
+	var next_z:=Vector4(cos(bearings.x),cos(bearings.y),cos(bearings.z),cos(bearings.w))
+	wave_phase+=((wave_x-next_x)*water_position.x+(wave_z-next_z)*water_position.y)*WAVE_K
+	wave_x=next_x
+	wave_z=next_z
+
+func _advance_weather(dt:float) -> void:
+	wind_kn=lerpf(wind_kn,target_wind,1.-exp(-dt*.23))
+	var gust:=wind_noise.get_noise_2d(elapsed*4.1,wind_sample+71.)
+	true_wind_kn=wind_kn*(1.+gustiness*(gust*.64+pow(maxf(0.,gust),2.)*1.6))
+	var shift:=wind_noise.get_noise_2d(elapsed*1.7,wind_sample+405.)
+	var incoming:=wind_from+shift*(5.+gustiness*21.)
+	true_wind_from=fposmod(rad_to_deg(lerp_angle(deg_to_rad(true_wind_from),deg_to_rad(incoming),1.-exp(-dt*.9))),360.)
+	var target:=_weather_amplitudes()
+	var swell_blend:=1.-exp(-dt*.036)
+	var wind_blend:=1.-exp(-dt*.067)
+	if target.is_zero_approx():
+		swell_blend=1.-exp(-dt*.55)
+		wind_blend=swell_blend
+	wave_amplitude+= (target-wave_amplitude)*Vector4(swell_blend,swell_blend,wind_blend,wind_blend)
+	swell_heading=lerp_angle(swell_heading,deg_to_rad(swell_from),1.-exp(-dt*.026))
+	chop_heading=lerp_angle(chop_heading,deg_to_rad(wind_from),1.-exp(-dt*.042))
+	_point_wave_trains()
+
 func wave_at(p: Vector2) -> float:
-	var phase:=(WAVE_X*p.x+WAVE_Z*p.y)*WAVE_K-WAVE_OMEGA*elapsed+WAVE_PHASE
+	var phase:=(wave_x*p.x+wave_z*p.y)*WAVE_K-WAVE_OMEGA*elapsed+wave_phase
 	var sn:=Vector4(sin(phase.x),sin(phase.y),sin(phase.z),sin(phase.w))
-	var amplitude:=BASE_AMPLITUDE
+	var amplitude:=wave_amplitude
 	var radius:=p.distance_to(water_position)
 	if radius>15.8:
 		var footprint:=maxf(.28,radius*.039)
 		for band in 4:amplitude[band]*=1.-smoothstep(.74,2.7,WAVE_K[band]*footprint)
 	var wave:=amplitude.dot(sn+WAVE_SHARPNESS*(2.*sn*sn-Vector4.ONE))
-	var scale:=wave_scale
-	if flat_ring:scale*=lerpf(.035,1.,smoothstep(42.,66.,radius))
-	return wave*scale
+	return wave*lerpf(.035,1.,smoothstep(42.,66.,radius)) if flat_ring else wave
 
 func _foil_coefficients(attack: float) -> Vector2:
 	# Smooth separation above ~20 degrees, curved-plate lift in the stall.
@@ -408,15 +477,13 @@ func _load_sails(awa:float,wind_mps:float)->Vector2:
 
 func tick(dt: float) -> void:
 	elapsed += dt
-	wave_scale = lerpf(wave_scale,swell,1.0-exp(-dt*.6))
-	wind_kn = lerpf(wind_kn,target_wind,1.0-exp(-dt*.78))
+	_advance_weather(dt)
 	var angle := deg_to_rad(heading)
 	var ahead := Vector2(sin(angle),-cos(angle))
 	var starboard := Vector2(cos(angle),sin(angle))
 	var velocity := ahead*speed+starboard*leeway
-	var air_from := deg_to_rad(wind_from+1.3*sin(elapsed*.043)+.65*sin(elapsed*.15))
-	var gust := 1.0+.055*sin(elapsed*.31)+.04*sin(elapsed*.73)
-	var wind_velocity := Vector2(-sin(air_from),cos(air_from))*wind_kn*KNOT*gust
+	var air_from := deg_to_rad(true_wind_from)
+	var wind_velocity := Vector2(-sin(air_from),cos(air_from))*true_wind_kn*KNOT
 	var relative_air := wind_velocity-velocity
 	var apparent := Vector2(-relative_air.dot(ahead),-relative_air.dot(starboard))
 	var awa := atan2(apparent.y,apparent.x)
@@ -425,18 +492,20 @@ func tick(dt: float) -> void:
 	var side := signf(awa)
 	if absf(apparent_angle)>8.0: side_of_boom=-side
 	ideal_sheet = clampf((absf(awa)*.55-.16-.052)/1.22,0,1)
-	var wind_force:=_load_sails(awa,apparent.length())
+	var upright:=cos(roll)
+	var heel:=sin(roll)
+	var wind_on_sails:=Vector2(apparent.x,apparent.y*upright).length()
+	var wind_force:=_load_sails(awa,wind_on_sails)
 	var drive:=wind_force.x
-	var side_force:=wind_force.y
+	var side_force:=wind_force.y*upright
+	sail_roll_moment*=upright
 	trim_quality = clampf(1.0-absf(sheet-ideal_sheet)*1.55,0.,1.)*smoothstep(.11,.36,absf(awa))
-	var hull_drag := (115.0+67.0*absf(speed)+1.2*pow(absf(speed)/sqrt(length_scale),4.0))*speed
-	var motor := 1500.0 if engine else 0.0
-	if heaving_to: drive *= .10
-	speed += ((drive+motor-hull_drag)/boat_mass+wave_acceleration.x)*dt
-	speed = clampf(speed,-.38,6.8)
-	var keel_attack := atan2(leeway,absf(speed)+.25)
+	var water_speed:=absf(speed)
+	var speed_ratio:=water_speed/hull_speed
+	var water_load:=.5*RHO*(speed*speed+leeway*leeway)
+	var keel_attack := atan2(leeway*upright,water_speed+.25)
 	var keel := _foil_coefficients(keel_attack)
-	var keel_force := -.5*RHO*(speed*speed+leeway*leeway)*2.15*keel.x
+	var keel_force := -water_load*2.15*keel.x*upright
 	leeway += ((side_force+keel_force-900.*leeway*absf(leeway)-400.*leeway)/boat_mass+wave_acceleration.y)*dt
 	leeway = clampf(leeway,-2.4,2.4)
 	var course_error := wrapf(course-heading,-180.0,180.0)
@@ -446,8 +515,19 @@ func tick(dt: float) -> void:
 		actual_tiller = tiller
 	var rudder_attack := deg_to_rad(actual_tiller*34.)-keel_attack*.2
 	var rudder := _foil_coefficients(rudder_attack)
-	var steer := rudder.x*speed*absf(speed)*2.8*steering_factor
-	yaw_rate += (steer+rad_to_deg(sail_yaw_moment/(boat_mass*6.15))+.22*sin(roll)*(absf(speed)+.15) - (1.0+.21*absf(speed))*yaw_rate)*dt
+	# Wave-making resistance climbs sharply near waterline speed. Foil drag
+	# grows as the keel and rudder work harder to resist leeway and helm.
+	var wave_drag:=1100.*pow(maxf(0.,speed_ratio-.70)/.30,3.)
+	wave_drag+=3700.*pow(maxf(0.,speed_ratio-.92)/.18,2.)
+	var hull_drag:=(115.+75.*water_speed)*water_speed*(1.+.48*heel*heel)
+	var foil_drag:=water_load*(.29*keel.x*keel.x+.39*maxf(0.,rudder.y-.045))
+	var motor := 810.0 if engine else 0.0
+	if heaving_to: drive *= .10
+	speed += ((drive+motor-signf(speed)*(hull_drag+wave_drag+foil_drag))/boat_mass+wave_acceleration.x)*dt
+	speed = clampf(speed,-.38,6.8)
+	var steer := rudder.x*speed*water_speed*2.8*steering_factor*upright
+	var weather_helm:=2.3*heel*speed*water_speed
+	yaw_rate += (steer+rad_to_deg(sail_yaw_moment/(boat_mass*6.15))+weather_helm-(1.+.21*water_speed)*yaw_rate)*dt
 	if held:
 		speed *= exp(-dt*1.8)
 		leeway *= exp(-dt*2)
@@ -487,6 +567,7 @@ func _buoyancy(dt:float)->void:
 	var force:=hydrostatic_force
 	var torque_roll:=hydrostatic_roll
 	var torque_pitch:=hydrostatic_pitch
+	var bow_drag:=0.
 	bow_impact=Vector2.ZERO
 	if depth_history_valid:
 		for i in side_panel_count:
@@ -506,8 +587,13 @@ func _buoyancy(dt:float)->void:
 			var center:=(hull_points[a]+hull_points[b]+hull_points[c])/3.
 			torque_roll+=center.x*impact_load
 			torque_pitch-=(center.z-center_of_mass_z)*impact_load
-			if not held and center.z< -2.18*length_scale and minf(hull_depth[a],minf(hull_depth[b],hull_depth[c]))<=0.:
-				_record_bow_entry(a,b,c,center.x,smoothstep(.06,2.0,entry_rate)*loading)
+			if not held and center.z< -2.18*length_scale:
+				# The forward-facing part of an entering panel pushes aft as it
+				# takes the wave. This gives steep head seas a speed cost.
+				bow_drag+=.5*RHO*maxf(0.,pressure_normals[i].z)*entry_rate*entry_rate*loading
+				if minf(hull_depth[a],minf(hull_depth[b],hull_depth[c]))<=0.:
+					_record_bow_entry(a,b,c,center.x,smoothstep(.06,2.0,entry_rate)*loading)
+	wave_acceleration.x-=bow_drag/boat_mass*smoothstep(.35,1.6,speed)
 	depth_history_valid=true
 	# As the hull emerges it sheds entrained water. An airborne hull falls at
 	# g with its dry inertia and sees no fluid damping until it meets water.

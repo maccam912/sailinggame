@@ -2,7 +2,7 @@ extends SceneTree
 
 const World:=preload("res://scripts/sea/world.gd")
 const PROBE:=preload("res://tests/sea/surface_probe.gdshader")
-const WAVE_PARAMETERS:=["wave_x","wave_z","wave_k","wave_omega","wave_phase","wave_amplitude","wave_sharpness","boat_offset","clock","sea_state","flat_ring"]
+const WAVE_PARAMETERS:=["wave_x","wave_z","wave_k","wave_omega","wave_phase","wave_amplitude","wave_sharpness","boat_offset","clock","flat_ring"]
 
 func _initialize()->void:
 	call_deferred("run")
@@ -43,9 +43,11 @@ func run()->void:
 	var greatest:=0.
 	var samples:=0
 	for flat in [false,true]:
-		for state:float in [.07,.92,2.45]:
-			world.sim.wave_scale=state
-			world.set_conditions({"day":2,"wind_knots":18.,"event":"flat_ring" if flat else ""})
+		for state:Array in [[4.,.1,152.,17.],[18.,1.25,272.,258.],[35.,3.1,68.,310.]]:
+			world.set_conditions({"day":2,"wind_knots":state[0],"wind_dir":state[2],"event":"flat_ring" if flat else ""})
+			world.sim.swell_height=state[1]
+			world.sim.swell_from=state[3]
+			world.sim.seed_weather()
 			world._physics_process(1./60.)
 			for key in WAVE_PARAMETERS:mat.set_shader_parameter(key,world.sea_mat.get_shader_parameter(key))
 			await process_frame

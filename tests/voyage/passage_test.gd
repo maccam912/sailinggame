@@ -30,6 +30,7 @@ func _run() -> void:
 	check(not v.new_game("ines"),"Inès unlocked before first passage")
 	check(v.new_game(),"Could not begin Kit's passage")
 	check(v.status().date=="01 JUL 1998","Wrong departure date")
+	check_navigation()
 	var t:float=v.s.hour
 	v.set_busy(true)
 	v.watch(1.0)
@@ -97,6 +98,19 @@ func _run() -> void:
 	v.free()
 	if failures.is_empty(): print("Two passages, both home-port choices, daily watch decisions and save recovery passed (",actions_taken," actions).")
 	quit(0 if failures.is_empty() else 1)
+
+func check_navigation() -> void:
+	var original:Dictionary=v.s
+	v.s=original.duplicate(true)
+	var heading:float=v._bearing()
+	v.s.wind_knots=11.
+	v.s.wind_dir=fposmod(heading+90.,360.)
+	v.s.trim=v._ideal_trim()
+	var skipped_speed:float=v._polar()
+	check(skipped_speed>4.6 and skipped_speed<5.6,"The skipped-watch estimate should match an 11-knot beam reach.")
+	v._sail(1.,{"heading":heading,"speed_knots":5.,"track_heading":heading+8.,"track_speed_knots":5.05})
+	check(is_equal_approx(v.s.nm,5.) and v.s.cross>.65,"Leeway should move the true track without changing the forward speed log.")
+	v.s=original
 
 func check_deck_risk() -> void:
 	v.s.erase("deck_risk")

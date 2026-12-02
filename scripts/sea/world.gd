@@ -12,6 +12,9 @@ const CABIN := preload("res://assets/models/cabin.glb")
 const FALMOUTH := preload("res://assets/models/falmouth.glb")
 const WATER := preload("res://shaders/sea/water.gdshader")
 const SKY := preload("res://shaders/sea/sky.gdshader")
+# Significant swell height (m) and incoming bearing by ocean region.
+const REGIONAL_SWELL := [Vector2(.95,285.),Vector2(1.2,57.),Vector2(.85,351.),
+	Vector2(1.15,215.),Vector2(2.35,258.),Vector2(1.85,264.)]
 
 const INSIDE := ["chart","radio","cabin","berth","log","stores","barograph","timer","bunk","logbook","notebook"]
 # Camera position and point of interest, in hull space.
@@ -44,6 +47,7 @@ const REMOTE_VIEWS:=["title","exterior","golondrina"]
 var sim := Sailing.new()
 var camera:=Camera3D.new()
 var hull:=Node3D.new()
+var deck_frame:=Node3D.new()
 var sea:=MeshInstance3D.new()
 var sky_mat:=ShaderMaterial.new()
 var sea_mat:=ShaderMaterial.new()
@@ -207,13 +211,9 @@ func _build_sea()->void:
 	sun.light_angular_distance=.36
 	sea.mesh=Deck.water_mesh()
 	sea_mat.shader=WATER
-	sea_mat.set_shader_parameter("wave_x",Sailing.WAVE_X)
-	sea_mat.set_shader_parameter("wave_z",Sailing.WAVE_Z)
 	sea_mat.set_shader_parameter("wave_k",Sailing.WAVE_K)
 	sea_mat.set_shader_parameter("wave_omega",Sailing.WAVE_OMEGA)
-	sea_mat.set_shader_parameter("wave_amplitude",Sailing.BASE_AMPLITUDE)
 	sea_mat.set_shader_parameter("wave_sharpness",Sailing.WAVE_SHARPNESS)
-	sea_mat.set_shader_parameter("wave_phase",Sailing.WAVE_PHASE)
 	sea_mat.set_shader_parameter("ripple_map",preload("res://assets/textures/ripple_facets.webp"))
 	var sections:=PackedVector3Array()
 	for section:Vector4 in Sailing.HULL_STATIONS:
@@ -227,15 +227,18 @@ func _build_sea()->void:
 
 func _build_boat()->void:
 	if is_instance_valid(body):
-		hull.remove_child(body)
+		deck_frame.remove_child(body)
 		body.queue_free()
+	if deck_frame.get_parent()==null:
+		hull.add_child(deck_frame)
+	deck_frame.scale.z=sim.length_scale
 	body=(PETREL if boat_name=="Pétrel" else MERIDIAN).instantiate()
 	var petrel:=boat_name=="Pétrel"
-	sea_mat.set_shader_parameter("hull_scale",Vector2(1.025,1.045) if petrel else Vector2.ONE)
+	sea_mat.set_shader_parameter("hull_scale",Vector2(sim.beam_scale,sim.length_scale))
 	sea_mat.set_shader_parameter("topside_reflectance",Color("#243d4d") if petrel else Color("#d6d2b9"))
 	sea_mat.set_shader_parameter("boot_reflectance",Color("#c3a365") if petrel else Color("#253f44"))
 	sea_mat.set_shader_parameter("boot_waterline",sim.load_waterline)
-	hull.add_child(body)
+	deck_frame.add_child(body)
 	deck_finishes=Deck.fit_surfaces(body)
 	_build_deck_fittings()
 	deck_wet=false
@@ -244,7 +247,7 @@ func _build_boat()->void:
 	plate.name="Anniversary Globe plaque"
 	if main_rig.get_parent():
 		main_rig.get_parent().remove_child(main_rig)
-	hull.add_child(main_rig)
+	deck_frame.add_child(main_rig)
 	for child in main_rig.get_children():
 		main_rig.remove_child(child)
 		child.queue_free()
@@ -258,24 +261,24 @@ func _build_boat()->void:
 	if lines.is_empty():
 		for i in range(9):
 			var tracer:=Color("#784a37") if i<3 else (Color("#394d5b") if i<6 else Color("#655641"))
-			lines.append(Deck.rope(hull,.012 if i<3 else .010,Color("#c6b592"),tracer))
-		Deck.oval(hull,Vector3(.16,.86,2.64),Vector3(.19,.18,.20),block_material)
-		Deck.oval(hull,Vector3(0,1.48,-.72),Vector3(.105,.13,.15),block_material)
+			lines.append(Deck.rope(deck_frame,.012 if i<3 else .010,Color("#c6b592"),tracer))
+		Deck.oval(deck_frame,Vector3(.16,.86,2.64),Vector3(.19,.18,.20),block_material)
+		Deck.oval(deck_frame,Vector3(0,1.48,-.72),Vector3(.105,.13,.15),block_material)
 		for side:float in [-1.,1.]:
-			Deck.oval(hull,Vector3(side*1.18,.89,.52),Vector3(.13,.13,.20),block_material)
+			Deck.oval(deck_frame,Vector3(side*1.18,.89,.52),Vector3(.13,.13,.20),block_material)
 	var top:=7.54 if boat_name=="Pétrel" else 8.16
 	main_cloth=Deck.sail(main_rig,Vector3(0,.07,.045),Vector3(0,top,.045),Vector3(0,.14,3.24))
 	if head_rig.get_parent(): head_rig.get_parent().remove_child(head_rig)
-	hull.add_child(head_rig)
+	deck_frame.add_child(head_rig)
 	for child in head_rig.get_children():
 		head_rig.remove_child(child)
 		child.queue_free()
 	head_rig.position=Vector3(0,1.35,-4.68)
 	jib=Deck.sail(head_rig,Vector3.ZERO,Vector3(0,top+.99,3.91),Vector3(0,.25,4.11))
 	if is_instance_valid(staysail):
-		hull.remove_child(staysail)
+		deck_frame.remove_child(staysail)
 		staysail.queue_free()
-	staysail=Deck.sail(hull,Vector3(.0,1.13,-3.19),Vector3(.0,8.48,-.76),Vector3(.34,1.68,-.54))
+	staysail=Deck.sail(deck_frame,Vector3(.0,1.13,-3.19),Vector3(.0,8.48,-.76),Vector3(.34,1.68,-.54))
 	staysail.visible=boat_name!="Pétrel"
 	telltale=Node3D.new()
 	main_rig.add_child(telltale)
@@ -284,16 +287,16 @@ func _build_boat()->void:
 	tell_mat.cull_mode=BaseMaterial3D.CULL_DISABLED
 	Deck.triangle(telltale,PackedVector3Array([Vector3.ZERO,Vector3(.055,-.055,.42),Vector3(0,-.041,.01)]),tell_mat)
 	if tiller.get_parent()==null:
-		hull.add_child(tiller)
+		deck_frame.add_child(tiller)
 		tiller.position=Vector3(0,.99,4.13)
 		var wood:=Deck.material(Color("#955f3d"),0,.39)
 		Deck.rod(tiller,Vector3.ZERO,Vector3(0,.17,-.4),.056,wood,.049)
 		Deck.rod(tiller,Vector3(0,.17,-.4),Vector3(0,.24,-1.48),.050,wood,.032)
-		hull.add_child(windvane)
+		deck_frame.add_child(windvane)
 		windvane.position=Vector3(.27,1.94,4.68)
 		var blade:=Deck.material(Color("#d6ca9c"))
 		Deck.box(windvane,Vector3(0,.21,.14),Vector3(.025,.44,.29),blade)
-		hull.add_child(masthead)
+		deck_frame.add_child(masthead)
 		var vane_mat:=Deck.material(Color("#433f37"))
 		Deck.rod(masthead,Vector3(0,.04,-.36),Vector3(0,.04,.43),.012,vane_mat)
 		Deck.box(masthead,Vector3(0,.09,.31),Vector3(.016,.13,.20),vane_mat)
@@ -314,7 +317,7 @@ func _build_deck_fittings()->void:
 	halyard_check=Deck.rope(body,.011,Color("#d0ba91"),Color("#8b4f3d"))
 	Deck.lead_rope(halyard_check,Vector3(-.080,1.44,-.82),Vector3(-.080,2.62,-.81),.0)
 	Deck.box(body,Vector3(-.08,1.73,-.792),Vector3(.07,.10,.047),metal)
-	var stem:=-4.66*sim.length_scale
+	var stem:=-4.66
 	Deck.box(body,Vector3(0,1.29,stem),Vector3(.16,.06,.18),metal)
 	for side:float in [-1.,1.]:
 		Deck.rod(body,Vector3(side*.046,1.31,stem),Vector3(side*.037,1.45,stem+.04),.020,metal)
@@ -431,6 +434,7 @@ func _build_rain()->CPUParticles3D:
 
 func set_conditions(data:Dictionary)->void:
 	# Accept a voyage snapshot directly, or a partial environmental update.
+	var new_passage:=conditions.is_empty()
 	for key in data: conditions[key]=data[key]
 	var c:=conditions
 	var prior_home:=home
@@ -467,9 +471,30 @@ func set_conditions(data:Dictionary)->void:
 	if wet!=deck_wet:
 		Deck.wet_surfaces(deck_finishes,wet)
 		deck_wet=wet
-	sim.swell=clampf(.48+float(c.get("wind_knots",c.get("wind_kn",14.)))/30.,.38,2.7)
-	if weather_name.contains("following") or weather_name.contains("swell"):sim.swell+=.46
-	if home or final_calm: sim.swell=.07
+	var sea_region:Vector2=REGIONAL_SWELL[clampi(int(c.get("region_i",0)),0,REGIONAL_SWELL.size()-1)]
+	sim.swell_height=sea_region.x
+	sim.swell_from=sea_region.y
+	sim.wind_sea_exposure=1.
+	sim.wind_sample=float(int(c.get("day",1))*137+(int(c.get("seed",0))%97)*79)
+	sim.gustiness=.18
+	match weather_name:
+		"rain squalls": sim.gustiness=.68
+		"passing front","cold front","following gale": sim.gustiness=.43
+		"shifting breeze","trade showers","sun showers": sim.gustiness=.33
+		"trade breeze","fair passage","clear reach": sim.gustiness=.13
+	if weather_name.begins_with("following"):
+		sim.swell_from=fposmod(float(c.get("recommended_course",sim.course))+165.,360.)
+		sim.swell_height=maxf(sea_region.x,3.1 if weather_name=="following gale" else 2.05)
+	elif weather_name=="long swell":
+		sim.swell_height=maxf(sea_region.x,2.4)
+	if home:
+		sim.target_wind*=.45
+		sim.wind_sea_exposure=.2
+		sim.swell_height=.06
+	elif final_calm:
+		sim.swell_height=0.
+	if new_passage:
+		sim.seed_weather()
 	sim.flat_ring=flat
 	if home and not prior_home:
 		sim.moor()
@@ -521,7 +546,7 @@ func _update_evidence(c:Dictionary,event:String)->void:
 			piece.get_parent().remove_child(piece)
 			piece.queue_free()
 	deck_prop=Node3D.new()
-	hull.add_child(deck_prop)
+	deck_frame.add_child(deck_prop)
 	deck_prop.position=Vector3(.36,.822,2.92)
 	var bronze:=Deck.material(Color("#ac8860"),.58,.35)
 	if bool(c.get("prop_lost",false)):
@@ -538,7 +563,7 @@ func _update_evidence(c:Dictionary,event:String)->void:
 		Deck.oval(deck_prop,Vector3(-.21,.115,-.38),Vector3(.23,.24,.30),Deck.material(Color("#ae785d")))
 	var jury:=broken_mast
 	marker=Node3D.new()
-	hull.add_child(marker)
+	deck_frame.add_child(marker)
 	cabin_repairs=Node3D.new()
 	cabin.add_child(cabin_repairs)
 	_show_repairs(c.get("repair_marks",{}))
@@ -637,7 +662,8 @@ func _view_at(id:String)->Transform3D:
 	var key:=id
 	if key not in STATIONS:key="chart" if id in ["log","logbook","notebook","barograph"] else "cabin"
 	var points:Array=STATIONS[key]
-	return Transform3D(Basis.IDENTITY,points[0]).looking_at(points[1])
+	var scale:=Vector3(1.,1.,sim.length_scale) if key not in INSIDE and key not in REMOTE_VIEWS and key!="ladder" else Vector3.ONE
+	return Transform3D(Basis.IDENTITY,points[0]*scale).looking_at(points[1]*scale)
 
 func _camera_stop(id:String,inside:bool,fade:=0.)->void:
 	var pose:=_view_at(id)
@@ -716,10 +742,13 @@ func read_instruments()->Dictionary:
 	var apparent_heading:=sim.heading
 	if str(conditions.get("event",""))=="compass_swing":
 		apparent_heading=fposmod(apparent_heading+17.,360.)
+	var track_heading:=fposmod(sim.heading+rad_to_deg(atan2(sim.leeway,sim.speed)),360.)
 	return {"heading":sim.heading,"compass":apparent_heading,"speed_kn":maxf(0.,sim.speed/Sailing.KNOT),
 		"speed_knots":maxf(0.,sim.speed/Sailing.KNOT),"ideal_sheet":sim.ideal_sheet,
 		"trim_quality":sim.trim_quality,"apparent_wind":sim.apparent_angle,"apparent_wind_kn":sim.apparent_speed,
-		"heel":rad_to_deg(sim.roll),"distance_nm":sim.distance_nm,"wind_kn":sim.wind_kn,
+		"track_heading":track_heading,"track_speed_knots":Vector2(sim.speed,sim.leeway).length()/Sailing.KNOT,
+		"heel":rad_to_deg(sim.roll),"distance_nm":sim.distance_nm,"wind_kn":sim.true_wind_kn,
+		"wind_from":sim.true_wind_from,
 		"vane":sim.vane,"tiller":sim.actual_tiller}
 
 func _pose_hull()->void:
@@ -786,8 +815,11 @@ func _physics_process(delta:float)->void:
 	sea_mat.set_shader_parameter("water_to_hull",hull.transform.affine_inverse())
 	sea_mat.set_shader_parameter("boat_offset",sim.water_position)
 	sea_mat.set_shader_parameter("clock",t)
-	sea_mat.set_shader_parameter("sea_state",sim.wave_scale)
-	sea_mat.set_shader_parameter("wind_strength",sim.wind_kn/15.)
+	sea_mat.set_shader_parameter("wave_x",sim.wave_x)
+	sea_mat.set_shader_parameter("wave_z",sim.wave_z)
+	sea_mat.set_shader_parameter("wave_phase",sim.wave_phase)
+	sea_mat.set_shader_parameter("wave_amplitude",sim.wave_amplitude)
+	sea_mat.set_shader_parameter("wind_strength",sim.true_wind_kn/15.)
 	var bearing:=deg_to_rad(sim.heading)
 	sea_mat.set_shader_parameter("bow",Vector2(sin(bearing),-cos(bearing)))
 	sea_mat.set_shader_parameter("speed",sim.speed)
@@ -951,7 +983,7 @@ func _process(delta:float)->void:
 		frame.basis=Basis(Vector3.UP,-deg_to_rad(sim.heading))
 	var base:=frame*pose
 	if not view_inside:
-		base=base.looking_at(base.origin-base.basis.z,frame.basis.y.lerp(Vector3.UP,.52).normalized())
+		base=base.looking_at(base.origin-base.basis.z,frame.basis.y.lerp(Vector3.UP,.30).normalized())
 	base.basis=base.basis*Basis(Vector3.UP,look_offset.x)*Basis(Vector3.RIGHT,look_offset.y)
 	if snap or camera_fade.modulate.a>0. or not camera_path.is_empty():
 		camera.global_transform=base

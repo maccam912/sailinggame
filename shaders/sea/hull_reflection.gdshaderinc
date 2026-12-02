@@ -20,7 +20,8 @@ vec2 deck_section(float station) {
 }
 
 float clear_deck(vec2 xz, float height) {
-	if (dot(xz, xz) > 6.0 * 6.0) return height;
+	float reach = 6.0 * hull_scale.y;
+	if (dot(xz, xz) > reach * reach) return height;
 	vec3 origin = (water_to_hull * vec4(xz.x, 0., xz.y, 1.)).xyz;
 	vec3 vertical = water_to_hull[1].xyz;
 	float scale = 1. / max(.50, vertical.y);

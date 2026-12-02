@@ -196,7 +196,8 @@ func _deal_day() -> void:
 	s.wind_knots=float(SeaBook.WEATHER[weather][0])+_random(13,3)-1
 	# Most of the race is a reach. The high occasionally makes the skipper choose a new tack.
 	var side := -1.0 if _random(14,3)==0 else 1.0
-	s.wind_dir=fposmod(_bearing()+side*(65+_random(33,86)),360.0)
+	var wind_angle:=125+_random(33,36) if weather.begins_with("Following") else 65+_random(33,86)
+	s.wind_dir=fposmod(_bearing()+side*wind_angle,360.0)
 	if int(s.day) in [1,10] and s.along==0.0:
 		s.wind_dir=310.0
 	s.balanced=s.vane and absf(s.trim-_ideal_trim())<=0.24 and (s.wind_knots<23 or s.reef)
@@ -395,10 +396,15 @@ func _ideal_trim() -> float:
 func _polar() -> float:
 	if s.engine and not s.prop_lost and s.fuel>0.0: return 5.2
 	var angle := absf(rad_to_deg(angle_difference(deg_to_rad(s.wind_dir),deg_to_rad(s.course))))
-	var reach := clampf((angle-27.0)/48.0,0.02,1.0)*(1.0-0.25*maxf(0.0,(angle-120.0)/60.0))
-	var power := minf(6.95,1.9*sqrt(maxf(0.0,s.wind_knots)-minf(s.wind_knots,0.4)))
+	# Match the live speed envelope when a watch is skipped. The penalty for
+	# running dead downwind shrinks once the sails have more wind than they need.
+	var breeze:=maxf(0.,s.wind_knots)
+	var running_loss:=lerpf(.24,.03,smoothstep(12.,30.,breeze))
+	var reach:=smoothstep(18.,60.,angle)*(1.-running_loss*smoothstep(110.,180.,angle))
+	var top_speed:=7.4 if s.get("boat","Meridian")=="Pétrel" else 7.3
+	var power:=top_speed*(1.-exp(-pow(breeze/9.4,1.7)))
 	var tune := maxf(0.37,1.0-0.86*absf(s.trim-_ideal_trim()))
-	var reef_factor := 0.86 if s.reef and s.wind_knots<19 else 1.0
+	var reef_factor:=lerpf(.85,1.,smoothstep(14.,25.,breeze)) if s.reef else 1.
 	return power*reach*tune*reef_factor*_sail_area()*(0.87+0.13*_steer_gain())
 
 func _sail_area() -> float:
@@ -449,25 +455,32 @@ func _sail(hours:float,telemetry:Dictionary) -> void:
 		return
 	var speed := _polar()
 	var heading := float(s.course)
+	var track_speed:=speed
+	var track_heading:=heading
 	if not telemetry.is_empty():
 		speed=clampf(float(telemetry.get("speed_knots",speed)),0.0,15.0)
 		heading=float(telemetry.get("heading",heading))
-	if s.event in ["wrong_calm","held_level","sky_ring"] and not s.engine: speed*=0.18
+		track_speed=clampf(float(telemetry.get("track_speed_knots",speed)),0.0,15.0)
+		track_heading=float(telemetry.get("track_heading",heading))
+	if s.event in ["wrong_calm","held_level","sky_ring"] and not s.engine:
+		speed*=0.18
+		track_speed*=0.18
 	if s.engine:
 		s.fuel=maxf(0.0,s.fuel-2.3*hours)
 		if s.fuel<=0: s.engine=false
 	var miles := speed*hours
+	var track_miles:=track_speed*hours
 	s.last_speed=speed
 	s.nm+=miles
 	s.run+=miles
 	var old_bearing := _bearing()
-	var turn := deg_to_rad(heading-old_bearing)
-	s.along=maxf(0.0,s.along+miles*cos(turn))
-	s.cross+=miles*sin(turn)
+	var turn := deg_to_rad(track_heading-old_bearing)
+	s.along=maxf(0.0,s.along+track_miles*cos(turn))
+	s.cross+=track_miles*sin(turn)
 	# Tidal set and steering scatter accumulate outside the dead-reckoning calculation.
 	s.leeway+=hours*(0.19 if _roll(7)%2==0 else -0.17)
 	s.dr_error+=hours*(0.11+(1.0-s.steering_factor)*0.2)
-	var sailed:=_travel(s.true_lat,s.true_lon,heading,miles)
+	var sailed:=_travel(s.true_lat,s.true_lon,track_heading,track_miles)
 	var drift:=_travel(sailed.x,sailed.y,old_bearing+90.0 if _roll(7)%2==0 else old_bearing-90.0,hours*0.18)
 	s.true_lat=drift.x
 	s.true_lon=drift.y

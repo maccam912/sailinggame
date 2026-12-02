@@ -250,7 +250,7 @@ func show_instruments() -> void:
 	for row in [
 		["compass","Heading","%03d°" % posmod(roundi(obs.get("compass",0)),360)],
 		["speed","Boat speed","%.1f kn" % obs.get("speed_kn",0.)],
-		["wind","True wind","%.0f kn   /   %03d°" % [obs.get("wind_kn",0.),st.wind_dir]],
+		["wind","True wind","%.0f kn   /   %03d°" % [obs.get("wind_kn",st.wind_knots),posmod(roundi(obs.get("wind_from",st.wind_dir)),360)]],
 		["sail","Apparent wind","%.0f kn" % obs.get("apparent_wind_kn",0.)],
 		["vane","Steering","Wind vane" if st.vane else "Hand tiller"],
 		["weather","Weather",str(st.weather)]
@@ -411,7 +411,7 @@ func update_hud() -> void:
 	clock_readout.day=int(st.day)
 	clock_readout.queue_redraw()
 	compass.heading=float(obs.get("compass",st.course))
-	compass.wind_from=float(st.wind_dir)
+	compass.wind_from=float(obs.get("wind_from",st.wind_dir))
 	compass.speed=float(obs.get("speed_kn",0.))
 	compass.wind=float(obs.get("wind_kn",st.wind_knots))
 	compass.vane=bool(st.vane)
@@ -772,7 +772,7 @@ func show_chart() -> void:
 func handbook(from_title:=false,chapter:=0) -> void:
 	var leaves:=[
 		["Boat controls","helm","Drag the view to look around. Choose a station to move there. On deck, the rounds take you from the cockpit to the mast and bow. Hold an icon to see its name.","Tiller    A / D     •     Stations    Tab"],
-		["Sails and wind","sail","The sheet is the rope that turns the sail. Crank the winch until the two ribbons stream together. Turn across the wind if the sail flaps head-on.","Reef    Make the sail smaller in strong wind."],
+		["Sails and wind","sail","The sheet is the rope that turns the sail. Crank the winch until the two ribbons stream together. If the boat leans hard and keeps turning into the wind, shorten sail.","Reef    Make the sail smaller to keep the boat upright and easier to steer."],
 		["Self-steering","compass","A wind vane steers while you work. Trim the sail, set the vane dial, then stand watch to pass quiet hours.","Balance helper    Sets a steady sail and course."],
 		["Sights and charts","chart","The compass gives direction. The speed log counts miles. Touch the reflected Sun to the horizon with the sextant. Cross a morning line with a noon sight for a better fix.","Dead reckoning    Position estimated from course and distance."],
 		["Fleet radio","radio","Tune the evening schedule until the needle rises. Copy the fleet positions and choose a reply. Other skippers remember what you tell them.","18:00    Race HQ schedule"],

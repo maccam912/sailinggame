@@ -19,6 +19,10 @@ func _initialize()->void:
 	for boat in ["Meridian","Pétrel"]:
 		var loaded:=Sailing.new()
 		loaded.fit_hull(boat)
+		var length:=absf(loaded.hull_points[0].z-loaded.hull_points[(Sailing.HULL_STATIONS.size()-1)*Sailing.SECTION_POINTS].z)
+		var design_feet:=32. if boat=="Meridian" else 34.
+		check(absf(length/.3048-design_feet)<.01,boat+" should have its designed hull length.")
+		check(loaded.boat_mass>=5600. and loaded.boat_mass<=7100.,boat+" should displace the weight of a loaded offshore cruiser of its size.")
 		var weight:=loaded.boat_mass*Sailing.GRAVITY
 		var datum:=loaded.load_waterline
 		var support:=load_test(loaded,datum,Vector2.ZERO)

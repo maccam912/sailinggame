@@ -93,15 +93,17 @@ func _initialize()->void:
 	check(fx.patches.is_empty() and fx.drops.is_empty(),"An overnight relocation retained the previous water's effects.")
 	fx.reset()
 	var legs:=Sailing.new()
-	legs.swell=1.7
+	legs.swell_height=2.35
+	legs.swell_from=280.
 	legs.target_wind=24.
 	legs.wind_from=289.
-	legs.heading=208.
-	legs.course=208.
-	legs.sheet=.39
+	legs.heading=237.
+	legs.course=237.
+	legs.sheet=.11
+	legs.seed_weather()
 	var counts:=Vector2i.ZERO
 	var max_drops:=0
-	for i in 1800:
+	for i in 5400:
 		legs.tick(DT)
 		var pose:=Transform3D(legs.hull_basis(),Vector3.UP*legs.heave)
 		fx.tick(DT,legs,pose,0.,false)
@@ -111,8 +113,8 @@ func _initialize()->void:
 				var right:=Vector2(pose.basis.x.x,pose.basis.x.z)
 				if p.outward.dot(right)>0.:counts.y+=1
 				else:counts.x+=1
-	check(counts.x>=3 and counts.y>=3 and max_drops>=8,"Ordinary offshore sailing failed to produce repeated visible contacts on both bows.")
+	check(counts.x>=3 and counts.y>=3 and max_drops>=8,"Sailing into rough seas should produce repeated visible contacts on both bows.")
 	check(max_drops<=fx.capacity,"Offshore spray exceeded the instance cap.")
-	print("Bow impact checks ",checks,", failures ",failures,"; 30 offshore seconds produced ",counts," port/starboard foam patches, peak ",max_drops," airborne clusters.")
+	print("Bow impact checks ",checks,", failures ",failures,"; 90 offshore seconds produced ",counts," port/starboard foam patches, peak ",max_drops," airborne clusters.")
 	fx.free()
 	quit(failures)

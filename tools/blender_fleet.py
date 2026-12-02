@@ -147,20 +147,23 @@ def cutter(petrel=False):
     stations=[(-4.45,.81,.90,.06),(-3.7,1.23,.80,-.38),(-2.6,1.54,.73,-.62),
         (-1.1,1.65,.71,-.82),(.55,1.61,.74,-.89),(1.95,1.43,.83,-.72),
         (3.0,1.10,.95,-.41),(3.88,.68,1.12,-.10),(4.68,.12,1.28,.40),(4.83,.035,1.32,.73)]
-    if petrel:stations=[(y*1.045,w*1.025,z,k) for y,w,z,k in stations]
+    # Godot stretches the assembled deck and its working rig together to the
+    # design length. These stations match Sailing.HULL_STATIONS before that stretch.
+    if petrel:stations=[(y,w*1.025,z,k) for y,w,z,k in stations]
     # The bottom paint follows the offshore loading plane on both topsides and transom.
     waterline = .19 if petrel else .21
     boot_bottom, boot_top = waterline + .006, waterline + .052
     topsides = "Hull navy" if petrel else "Ivory gelcoat"
     boot_paint = "Cove gold" if petrel else "Racing stripe"
     rows=[]
+    bilge_depth = .38 if petrel else .34
     for y,w,z,k in stations:
-        k = k*.64 if k<0 else k
+        k = k*bilge_depth if k<0 else k
         shoulder = (w*.977,z-.216)
-        bilge = (w*.933,.07+k*.04)
+        bilge = (w*.616,.07+k*.04)
         rows.append([(w,z),(w*1.005,z-.105),(w*.996,z-.146),(w*.990,z-.16),shoulder,
-            edge_at_height(shoulder,bilge,boot_top),edge_at_height(shoulder,bilge,boot_bottom),bilge,(w*.80,.005+k*.04),
-            (w*.58,k*.55),(w*.30,k*.89),(0,k)])
+            edge_at_height(shoulder,bilge,boot_top),edge_at_height(shoulder,bilge,boot_bottom),bilge,(w*.528,.005+k*.04),
+            (w*.383,k*.55),(w*.198,k*.89),(0,k)])
     layers=[topsides,"Racing stripe","Cove gold",topsides,topsides,boot_paint,
             "Antifoul","Antifoul","Antifoul","Antifoul","Antifoul"]
     for side in [-1,1]:

@@ -89,7 +89,8 @@ void vertex() {
 	float far_h=resolved_surface(xy+sunwards*9.,spacing).x;
 	float horizon_slope=max((near_h-ocean.x)/3.7,(far_h-ocean.x)/9.);
 	lee=smoothstep(-.12,.38,horizon_slope);
-	crest_light=smoothstep(-.35,.74,ocean.x/max(.03,sea_state));
+	float surface_crest=sqrt(dot(wave_amplitude,wave_amplitude));
+	crest_light=smoothstep(-.45,.95,ocean.x/max(.03,surface_crest));
 }
 
 void fragment() {
@@ -162,7 +163,7 @@ void fragment() {
 	vec3 n=normalize(vec3(-slope.x,1.,-slope.y));
 	NORMAL=normalize((VIEW_MATRIX*vec4(n,0.)).xyz);
 
-	float along=dot(local,bow);
+	float along=dot(local,bow)/hull_scale.y;
 	float cross_ship=abs(dot(local,vec2(-bow.y,bow.x)));
 	float chine=clamp((4.4-along)*.33,.05,1.47);
 	float bow_wave=(1.-smoothstep(.03,.41,abs(cross_ship-chine)))*smoothstep(-4.,.0,along)*(1.-smoothstep(4.1,4.5,along));
